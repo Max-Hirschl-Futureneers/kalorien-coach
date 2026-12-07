@@ -18,10 +18,10 @@ Die Gesundheitsdaten liegen **nicht** auf GitHub, sondern geschützt im Cloudfla
 
 ### 1. Anthropic-API-Schlüssel
 
-1. Auf <https://console.anthropic.com> anmelden (eigenes Konto, unabhängig vom Claude-Abo).
-2. Unter **Billing** Guthaben aufladen. Abgerechnet wird nach Verbrauch.
+1. In der **Claude Console** auf <https://platform.claude.com> anmelden oder registrieren (früher console.anthropic.com; eigenes Konto, unabhängig vom Claude-Abo).
+2. Unter **Billing** Guthaben (Prepaid) aufladen. Abgerechnet wird nach Verbrauch.
 3. Unter **Limits** ein Monatslimit setzen (z. B. 10 €), damit nichts aus dem Ruder läuft.
-4. Unter **API Keys** einen Schlüssel erstellen und kopieren (beginnt mit `sk-ant-…`). Er wird nur einmal angezeigt.
+4. Unter **Settings → API keys** auf **Create key** klicken, Namen vergeben (z. B. `kalorien-coach`) und den Schlüssel kopieren (beginnt mit `sk-ant-…`). Er wird nur einmal angezeigt.
 
 ### 2. Server bei Cloudflare
 
