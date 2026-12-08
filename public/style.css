@@ -17,7 +17,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); }
-body { font-size: 16px; line-height: 1.45; -webkit-font-smoothing: antialiased; }
+body { font-size: 16px; line-height: 1.45; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }
 .loading { padding: 40vh 0; text-align: center; color: var(--muted); }
 

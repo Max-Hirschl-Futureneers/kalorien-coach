@@ -1,0 +1,14 @@
+// Cloudflare-Konfiguration: Server (worker/worker.js) und Oberfläche (public/) unter einer Adresse.
+// Geheimnisse (ANTHROPIC_API_KEY, TOKEN_SECRET, USERS) werden im Cloudflare-Dashboard als "Secret" eingetragen.
+{
+  "name": "kalorien-coach",
+  "main": "worker/worker.js",
+  "compatibility_date": "2025-09-01",
+  "assets": { "directory": "./public" },
+  "kv_namespaces": [
+    { "binding": "DB", "id": "0cbd3420a5054427bb1998e77d25ca06" }
+  ],
+  "observability": { "enabled": true },
+  // Im Dashboard gesetzte Variablen (z. B. MODEL, DAILY_LIMIT) bei jedem Deploy behalten
+  "keep_vars": true
+}

@@ -91,7 +91,6 @@
 
   // ------------------------------------------------------------ Start
   async function boot() {
-    if (!API) return render();
     if (token) {
       try { S = await api("/api/state"); } catch (e) { errorMsg = e.message; }
     }
@@ -99,17 +98,11 @@
   }
 
   function render() {
-    if (!API) return renderSetupMissing();
     if (!token) return renderLogin();
     if (!S) return (root.innerHTML = `<div class="wrap"><div class="card center">${errorMsg ? esc(errorMsg) : "Lädt …"}<br><br><button class="btn ghost" id="retry">Nochmal versuchen</button> <button class="link" id="lo">Abmelden</button></div></div>`,
       root.querySelector("#retry").onclick = () => { errorMsg = ""; boot(); }, root.querySelector("#lo").onclick = logout);
     if (!S.profile || !S.profile.onboarded) return renderOnboarding();
     renderMain();
-  }
-
-  function renderSetupMissing() {
-    root.innerHTML = `<div class="wrap"><div class="hero"><div class="logo">🌱</div><h1>Kalorien-Coach</h1></div>
-      <div class="card">Die App ist noch nicht mit dem Server verbunden. Trag in <b>config.js</b> die Adresse des Cloudflare-Workers ein (siehe README).</div></div>`;
   }
 
   // ------------------------------------------------------------ Login
