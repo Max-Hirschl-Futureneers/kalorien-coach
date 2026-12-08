@@ -461,49 +461,89 @@
   }
 
   // Spracheingabe über die Web Speech API (Safari/Chrome). Sonst Hinweis auf das Tastatur-Mikrofon.
-  let rec = null, listening = false;
+  // iPhone-Safari liefert Ergebnisse teils kumulativ (jedes Ergebnis enthält den ganzen bisherigen Satz),
+  // Chrome stückweise. assemble() kommt mit beidem zurecht und verhindert doppelte Wörter.
+  let rec = null, listening = false, userStopped = false, silenceTimer = null, maxTimer = null;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  function stopVoice() { if (rec) { try { rec.stop(); } catch {} } }
+  const norm = t => String(t || "").toLowerCase().replace(/[.,!?]/g, "").replace(/\s+/g, " ").trim();
+  function assemble(results) {
+    let text = "";
+    for (let i = 0; i < results.length; i++) {
+      const t = String(results[i][0].transcript || "").trim();
+      if (!t) continue;
+      if (!text) { text = t; continue; }
+      const a = norm(text), b = norm(t);
+      if (b.startsWith(a)) text = t;              // kumulativ: neues Ergebnis enthält alles Bisherige
+      else if (a.endsWith(b) || a.includes(b)) continue; // schon enthalten
+      else text += " " + t;                         // stückweise: anhängen
+    }
+    return text;
+  }
+  function stopVoice() {
+    userStopped = true;
+    clearTimeout(silenceTimer); clearTimeout(maxTimer);
+    if (rec) { try { rec.stop(); } catch {} }
+  }
+  function voiceHelp() {
+    return showDialog({ title: "So klappt die Spracheingabe",
+      text: "Tipp auf 🎤 und sprich ganz normal, z. B. „Mittag: Linsensalat und ein Brötchen“. Nach einer kurzen Pause stoppt die Aufnahme von selbst – oder du tippst auf ■. Dann kurz drüberlesen und mit ➤ senden. Klappt es nicht, nutz das Mikrofon auf deiner Handy-Tastatur.",
+      buttons: [{ label: "Los geht's", value: true, primary: true }] });
+  }
   function bindVoice(ta, grow) {
     const mic = root.querySelector("#mic");
     if (!mic) return;
-    mic.onclick = () => {
+    mic.onclick = async () => {
       if (listening) return stopVoice();
       if (!SR) {
-        return showDialog({ title: "Spracheingabe", text: "Dein Browser unterstützt die Spracheingabe hier nicht direkt. Tipp einfach ins Textfeld und dann auf das Mikrofon 🎤 deiner Handy-Tastatur – das funktioniert immer." })
-          .then(() => ta.focus());
+        await showDialog({ title: "Spracheingabe", text: (navigator.standalone ? "Wenn die App vom Home-Bildschirm geöffnet ist, erlaubt das iPhone die Spracheingabe hier nicht. " : "Dein Browser unterstützt die Spracheingabe hier nicht direkt. ") + "Tipp einfach ins Textfeld und dann auf das Mikrofon 🎤 deiner Handy-Tastatur – das funktioniert immer." });
+        return ta.focus();
       }
+      if (!store.get("kc_voice_help")) { store.set("kc_voice_help", "1"); await voiceHelp(); }
       const base = ta.value.trim();
+      userStopped = false;
       rec = new SR();
-      rec.lang = "de-DE"; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
-      let finalText = "";
+      rec.lang = "de-DE"; rec.interimResults = true; rec.continuous = true; rec.maxAlternatives = 1;
+      let heard = false;
+      const armSilence = () => {
+        clearTimeout(silenceTimer);
+        silenceTimer = setTimeout(() => { if (listening) stopVoice(); }, heard ? 2500 : 9000);
+      };
       rec.onresult = ev => {
-        let interim = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const r = ev.results[i];
-          if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
-        }
-        draft = [base, (finalText + " " + interim).trim()].filter(Boolean).join(" ");
+        heard = true;
+        const said = assemble(ev.results);
+        draft = [base, said].filter(Boolean).join(" ");
         ta.value = draft; grow();
+        armSilence();
       };
       rec.onerror = ev => {
         const c = ev && ev.error;
-        if (c === "not-allowed" || c === "service-not-allowed") showDialog({ title: "Mikrofon nicht erlaubt", text: "Bitte erlaube den Zugriff aufs Mikrofon. iPhone: Einstellungen → Safari → Mikrofon → „Fragen“ oder „Erlauben“, dann die Seite neu laden. Alternativ: das Mikrofon 🎤 auf deiner Tastatur nutzen." });
+        if (c === "not-allowed" || c === "service-not-allowed") showDialog({ title: "Mikrofon nicht erlaubt", text: navigator.standalone
+          ? "Vom Home-Bildschirm aus lässt das iPhone die Spracheingabe oft nicht zu. Nutz das Mikrofon 🎤 auf deiner Tastatur – oder öffne die Seite in Safari."
+          : "Bitte erlaube den Zugriff aufs Mikrofon. iPhone: Einstellungen → Apps → Safari → Mikrofon → „Erlauben“, dann die Seite neu laden. Alternativ: das Mikrofon 🎤 auf deiner Tastatur nutzen." });
         else if (c === "no-speech") toast("Ich habe nichts gehört – tipp nochmal aufs Mikrofon.");
         else if (c === "network") showDialog({ title: "Spracheingabe braucht Internet", text: "Bitte prüf deine Verbindung oder nutz das Mikrofon auf deiner Tastatur." });
+        else if (c === "audio-capture") showDialog({ title: "Kein Mikrofon gefunden", text: "Vielleicht nutzt gerade eine andere App das Mikrofon (z. B. ein Anruf). Versuch es gleich nochmal oder nutz die Tastatur." });
         else if (c !== "aborted") toast("Spracheingabe hat nicht geklappt – tipp nochmal aufs Mikrofon.");
       };
       rec.onend = () => {
+        clearTimeout(silenceTimer); clearTimeout(maxTimer);
         listening = false; rec = null;
         const m = root.querySelector("#mic");
         if (m) { m.classList.remove("on"); m.textContent = "🎤"; m.setAttribute("aria-label", "Spracheingabe"); }
-        const t = root.querySelector("#msg"); if (t) { t.placeholder = "Was hast du gegessen?"; t.focus(); }
+        const t = root.querySelector("#msg");
+        if (t) {
+          t.placeholder = "Was hast du gegessen?"; t.focus();
+          const n = t.value.length; try { t.setSelectionRange(n, n); } catch {}
+        }
+        if (heard) toast("Fertig – kurz prüfen und mit ➤ senden.");
       };
       try {
         rec.start(); listening = true;
         mic.classList.add("on"); mic.textContent = "■"; mic.setAttribute("aria-label", "Aufnahme stoppen");
         ta.placeholder = "Ich höre zu …";
         toast("Ich höre zu … sprich einfach los.");
+        armSilence();
+        maxTimer = setTimeout(() => { if (listening) stopVoice(); }, 90000);
       } catch { listening = false; rec = null; toast("Spracheingabe konnte nicht starten – versuch es nochmal."); }
     };
   }

@@ -111,4 +111,4 @@ Schnellcheck der Einrichtung: `https://kalorien-coach.max-hirschl.workers.dev/ap
 
 ## Spracheingabe
 
-Im Chat gibt es ein 🎤-Symbol. Es nutzt die Spracherkennung des Browsers (Safari, Chrome). Beim ersten Mal fragt das Handy nach dem Mikrofon – bitte erlauben. Klappt es nicht (z. B. wenn die App vom Home-Bildschirm geöffnet wird), geht immer das Mikrofon auf der Handy-Tastatur.
+Im Chat gibt es ein 🎤-Symbol. Es nutzt die Spracherkennung des Browsers (Safari, Chrome): antippen, sprechen – nach ca. 2,5 Sekunden Pause stoppt die Aufnahme von selbst (oder ■ tippen). Der Text landet im Eingabefeld und kann vor dem Senden korrigiert werden. Beim ersten Mal fragt das Handy nach dem Mikrofon – bitte erlauben (iPhone: Einstellungen → Apps → Safari → Mikrofon → Erlauben, dann fragt es nicht jedes Mal). Klappt es nicht (z. B. wenn die App vom Home-Bildschirm geöffnet wird), geht immer das Mikrofon auf der Handy-Tastatur.
