@@ -418,11 +418,15 @@ async function coachChat(env, state, message, image, date, zeit) {
   content.push({ type: "text", text: `[${date} ${zeit}] ${message || "(Foto)"}` });
   const messages = [...merged, { role: "user", content }];
 
+  // Anweisungen EINMAL festlegen und während der Werkzeug-Runden nicht mehr ändern:
+  // Claudes Denkschritte sind an den exakten Gesprächsanfang gebunden. Die aktuellen
+  // Zahlen nach dem Eintragen bekommt Claude über die Werkzeug-Ergebnisse.
+  const system = systemPrompt(state, date, zeit);
   let reply = "";
   for (let round = 0; round < 5; round++) {
     const resp = await callClaude(env, {
-      max_tokens: 1500,
-      system: systemPrompt(state, date, zeit),
+      max_tokens: 4000,
+      system,
       tools: TOOLS,
       messages,
     });
@@ -445,15 +449,16 @@ async function coachChat(env, state, message, image, date, zeit) {
 
 async function weekReview(env, state, date) {
   const resp = await callClaude(env, {
-    max_tokens: 1200,
+    max_tokens: 4000,
     system: systemPrompt(state, date, "–") +
-      "\n\n# Aufgabe jetzt\nSchreib ihren Wochenrückblick für die letzten 7 Tage über das Werkzeug wochenrueckblick. Sanft, konkret, mit echten Zahlen aus den Daten. Der innere Kritiker ist die strenge Stimme in ihr – formuliere, was er vermutlich sagt, und antworte ihm freundlich und ehrlich mit Fakten.",
+      "\n\n# Aufgabe jetzt\nSchreib ihren Wochenrückblick für die letzten 7 Tage. Nutze dafür unbedingt das Werkzeug wochenrueckblick, ohne zusätzlichen Text. Sanft, konkret, mit echten Zahlen aus den Daten. Der innere Kritiker ist die strenge Stimme in ihr – formuliere, was er vermutlich sagt, und antworte ihm freundlich und ehrlich mit Fakten.",
     tools: [WEEK_TOOL],
-    tool_choice: { type: "tool", name: "wochenrueckblick" },
+    // kein erzwungenes Werkzeug: das verträgt sich nicht mit Claudes Denkschritten
+    tool_choice: { type: "auto" },
     messages: [{ role: "user", content: "Bitte meinen Wochenrückblick." }],
   });
   const use = resp.content.find(c => c.type === "tool_use");
-  if (!use) throw new HttpError(502, "Kein Rückblick erhalten.");
+  if (!use) throw new HttpError(502, "Der Rückblick konnte gerade nicht erstellt werden. Bitte nochmal versuchen.", "WOCHE_LEER");
   return { ...use.input, erstellt: date };
 }
 
