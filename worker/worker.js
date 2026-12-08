@@ -464,7 +464,21 @@ async function checkToken(env, req) {
   return data.u;
 }
 function users(env) {
-  try { return JSON.parse(env.USERS || "{}"); } catch { return {}; }
+  // Tolerant gegenüber Handy-Eingaben: schräge Anführungszeichen, Leerzeichen, Groß-/Kleinschreibung
+  const raw = String(env.USERS || "").trim()
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'");
+  let obj = {};
+  try { obj = JSON.parse(raw); } catch {
+    // Notfalls einfache Form erlauben: dani:482917, nina:735204
+    for (const part of raw.replace(/[{}"']/g, "").split(/[,;\n]/)) {
+      const [k, v] = part.split(/[:=]/).map(x => (x || "").trim());
+      if (k && v) obj[k] = v;
+    }
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) out[String(k).trim().toLowerCase()] = String(v).trim();
+  return out;
 }
 function timingSafeEqual(a, b) {
   if (a.length !== b.length) return false;
@@ -551,12 +565,28 @@ async function handle(req, env) {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
 
+  if (path === "/api/health" && req.method === "GET") {
+    // Prüfseite für die Einrichtung – zeigt nur, OB etwas eingestellt ist, nie die Werte
+    let kv = false;
+    try { await env.DB.get("health-check"); kv = true; } catch {}
+    return {
+      ok: true,
+      speicher_verbunden: !!env.DB && kv,
+      api_schluessel_gesetzt: !!env.ANTHROPIC_API_KEY,
+      token_secret_gesetzt: !!env.TOKEN_SECRET,
+      users_gesetzt: !!env.USERS,
+      anzahl_personen: Object.keys(users(env)).length,
+      modell: env.MODEL || DEFAULT_MODEL,
+    };
+  }
+
   if (path === "/api/login" && req.method === "POST") {
     const { user, pin } = await req.json();
     const u = String(user || "").trim().toLowerCase();
     const list = users(env);
     await new Promise(r => setTimeout(r, 300)); // bremst Durchprobieren
-    if (!list[u] || !timingSafeEqual(String(pin || ""), String(list[u]))) throw new HttpError(401, "Name oder PIN stimmt nicht.");
+    if (!env.TOKEN_SECRET) throw new HttpError(500, "Server noch nicht fertig eingerichtet (TOKEN_SECRET fehlt).");
+    if (!list[u] || !timingSafeEqual(String(pin || "").trim(), String(list[u]))) throw new HttpError(401, "Name oder PIN stimmt nicht.");
     return { token: await makeToken(env, u), user: u };
   }
 
