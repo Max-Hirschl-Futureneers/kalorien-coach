@@ -23,6 +23,8 @@
 
   // ------------------------------------------------------------ Helfer
   const pad = n => String(n).padStart(2, "0");
+  // "77,6" oder "77.6" -> 77.6 ; leer -> ""
+  const toNum = v => { const t = String(v ?? "").trim().replace(",", "."); if (!t) return ""; const n = Number(t); return isNaN(n) ? "" : n; };
   const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
   const nowTime = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -159,9 +161,9 @@
         <label>Wie soll der Coach dich nennen?</label><input type="text" data-k="name" value="${esc(p.name || "")}">
         <label>Geschlecht (für die Grundumsatz-Formel)</label>
         <select data-k="geschlecht"><option value="w" ${p.geschlecht !== "m" ? "selected" : ""}>weiblich</option><option value="m" ${p.geschlecht === "m" ? "selected" : ""}>männlich</option></select>
-        <div class="row"><div class="grow"><label>Alter</label><input type="number" inputmode="numeric" data-k="alter" value="${esc(p.alter || "")}"></div>
-        <div class="grow"><label>Größe (cm)</label><input type="number" inputmode="numeric" data-k="groesse" value="${esc(p.groesse || "")}"></div></div>
-        <label>Gewicht heute (kg)</label><input type="number" inputmode="decimal" step="0.1" data-k="gewicht" value="${esc(p.gewicht || "")}">
+        <div class="row"><div class="grow"><label>Alter</label><input type="text" data-num inputmode="numeric" data-k="alter" value="${esc(p.alter || "")}"></div>
+        <div class="grow"><label>Größe (cm)</label><input type="text" data-num inputmode="numeric" data-k="groesse" value="${esc(p.groesse || "")}"></div></div>
+        <label>Gewicht heute (kg)</label><input type="text" data-num inputmode="decimal" data-k="gewicht" value="${esc(p.gewicht ? String(p.gewicht).replace(".", ",") : "")}">
         <div class="hint">Am besten morgens nach dem Aufstehen wiegen, nach der Toilette und vor dem Frühstück. Dann sind die Werte vergleichbar.</div>`;
     } else if (s === 2) {
       const ch = (k, v, t, d) => `<button type="button" class="${p[k] === v ? "on" : ""}" data-ch="${k}" data-v="${v}"><b>${t}</b><span>${d}</span></button>`;
@@ -191,8 +193,8 @@
       }
       body = `<h2>Dein Ziel</h2>
         <div class="choice">${ch("abnehmen", "Abnehmen", "Langsam und nachhaltig, mit kleinem Defizit")}${ch("halten", "Gewicht halten", "Bewusster essen, Überblick behalten")}</div>
-        ${p.modus !== "halten" ? `<div class="row"><div class="grow"><label>Zielgewicht (kg)</label><input type="number" inputmode="decimal" step="0.5" data-k="zielgewicht" value="${esc(p.zielgewicht || "")}"></div>
-        <div class="grow"><label>In wie vielen Wochen?</label><input type="number" inputmode="numeric" data-k="zielwochen" value="${esc(p.zielwochen || "")}"></div></div>` : ""}
+        ${p.modus !== "halten" ? `<div class="row"><div class="grow"><label>Zielgewicht (kg)</label><input type="text" data-num inputmode="decimal" data-k="zielgewicht" value="${esc(p.zielgewicht ? String(p.zielgewicht).replace(".", ",") : "")}"></div>
+        <div class="grow"><label>In wie vielen Wochen?</label><input type="text" data-num inputmode="numeric" data-k="zielwochen" value="${esc(p.zielwochen || "")}"></div></div>` : ""}
         ${info}
         ${pv ? `<div class="card" style="margin-top:14px"><div class="kv"><span>Grundumsatz</span><b>${fmt(pv.bmr)} kcal</b></div>
         <div class="kv"><span>Verbrauch im Alltag ohne Sport</span><b>${fmt(pv.alltag)} kcal</b></div>
@@ -216,17 +218,21 @@
 
     root.querySelectorAll("[data-k]").forEach(el => {
       const upd = () => {
-        p[el.dataset.k] = el.type === "checkbox" ? el.checked : (el.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value);
+        p[el.dataset.k] = el.type === "checkbox" ? el.checked : ("num" in el.dataset ? toNum(el.value) : el.value);
       };
       el.oninput = upd;
       // Im Ziel-Schritt nach dem Verlassen des Feldes neu rechnen (Tempo, BMI-Hinweis)
-      el.onchange = () => { upd(); if (s === 3 && el.type === "number") renderOnboarding(); };
+      el.onchange = () => { upd(); if (s === 3 && "num" in el.dataset) renderOnboarding(); };
     });
     root.querySelectorAll("[data-ch]").forEach(b => b.onclick = () => { p[b.dataset.ch] = b.dataset.v; renderOnboarding(); });
+    if (errorMsg) { const e = root.querySelector("#err"); if (e) e.scrollIntoView({ block: "center", behavior: "smooth" }); }
     const back = root.querySelector("#back"); if (back) back.onclick = () => { ob.step--; errorMsg = ""; renderOnboarding(); };
     root.querySelector("#next").onclick = async () => {
       errorMsg = "";
-      if (s === 1 && (!p.name || !p.alter || !p.groesse || !p.gewicht)) { errorMsg = "Bitte alle Felder ausfüllen."; return renderOnboarding(); }
+      if (s === 1) {
+        const fehlt = [!p.name && "Name", !p.alter && "Alter", !p.groesse && "Größe", !p.gewicht && "Gewicht"].filter(Boolean);
+        if (fehlt.length) { errorMsg = "Bitte noch ausfüllen: " + fehlt.join(", ") + "."; return renderOnboarding(); }
+      }
       if (s === 1 && (p.alter < 16 || p.alter > 100 || p.groesse < 120 || p.groesse > 230 || p.gewicht < 35 || p.gewicht > 250)) { errorMsg = "Bitte prüf deine Angaben."; return renderOnboarding(); }
       if (s === 3 && p.modus !== "halten" && (!p.zielgewicht || !p.zielwochen)) { errorMsg = "Bitte Zielgewicht und Wochen angeben – oder „Gewicht halten“ wählen."; return renderOnboarding(); }
       if (s < N - 1) { ob.step++; return renderOnboarding(); }
@@ -504,7 +510,7 @@
   // ------------------------------------------------------------ Profil
   function viewProfil() {
     const p = S.profile, h = S.heute;
-    const f = (k, label, type, extra) => `<label>${label}</label><input type="${type || "text"}" data-p="${k}" value="${esc(p[k] ?? "")}" ${extra || ""}>`;
+    const f = (k, label, type, extra) => `<label>${label}</label><input type="text" ${type === "number" ? 'data-num inputmode="decimal"' : ""} data-p="${k}" value="${esc(type === "number" && p[k] != null && p[k] !== "" ? String(p[k]).replace(".", ",") : (p[k] ?? ""))}" ${extra || ""}>`;
     return `<div class="top"><h1>Profil</h1><span class="sub">${esc(p.name || "")}</span></div>
       <div class="card"><h2>Deine Werte</h2>
         <div class="kv"><span>Grundumsatz</span><b>${fmt(h.bmr)} kcal</b></div>
@@ -516,7 +522,7 @@
         ${f("name", "Name")}
         <div class="row"><div class="grow">${f("alter", "Alter", "number")}</div><div class="grow">${f("groesse", "Größe (cm)", "number")}</div></div>
         <label>Ziel</label><select data-p="modus"><option value="abnehmen" ${p.modus !== "halten" ? "selected" : ""}>Abnehmen</option><option value="halten" ${p.modus === "halten" ? "selected" : ""}>Gewicht halten</option></select>
-        <div class="row"><div class="grow">${f("zielgewicht", "Zielgewicht (kg)", "number", 'step="0.5"')}</div><div class="grow">${f("zielwochen", "Wochen", "number")}</div></div>
+        <div class="row"><div class="grow">${f("zielgewicht", "Zielgewicht (kg)", "number")}</div><div class="grow">${f("zielwochen", "Wochen", "number")}</div></div>
         <label>Alltag</label><select data-p="alltag">${[["sitzend", "Überwiegend sitzend"], ["gemischt", "Gemischt"], ["aktiv", "Viel auf den Beinen"]].map(([v, t]) => `<option value="${v}" ${p.alltag === v ? "selected" : ""}>${t}</option>`).join("")}</select>
         ${f("sport", "Sport")}
         ${f("ernaehrung", "Ernährung")}
@@ -535,7 +541,7 @@
       const upd = {};
       root.querySelectorAll("[data-p]").forEach(el => {
         const k = el.dataset.p;
-        upd[k] = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? "" : Number(el.value)) : el.value;
+        upd[k] = el.type === "checkbox" ? el.checked : "num" in el.dataset ? toNum(el.value) : el.value;
       });
       try { S = await api("/api/profile", "PUT", { profile: upd }); renderMain(); }
       catch (e) { root.querySelector("#perr").textContent = e.message; }
