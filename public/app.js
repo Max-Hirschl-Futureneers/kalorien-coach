@@ -423,22 +423,37 @@
 
   function composerHtml() {
     const quick = !(S.chat || []).length ? `<div class="quick">${["Mein Gewicht heute: ", "Frühstück um 8 Uhr: ", "Wie viel ist heute noch übrig?"].map(q => `<button data-q="${esc(q)}">${esc(q.replace(/: $/, ""))}</button>`).join("")}</div>` : "";
-    return `<div class="composer">
-      ${pendingImg ? `<div class="preview"><img src="${pendingImg.url}" alt=""> Foto angehängt <button class="link" id="rmimg">entfernen</button></div>` : ""}
-      <div class="inner" style="flex-direction:column;align-items:stretch">${quick}
-      <div class="row" style="align-items:flex-end">
-        <label class="icon" style="margin:0;display:flex;align-items:center;justify-content:center" title="Foto">📷<input type="file" accept="image/*" id="img" hidden></label>
-        <button class="icon mic ${listening ? "on" : ""}" id="mic" type="button" aria-label="${listening ? "Aufnahme stoppen" : "Spracheingabe"}" title="Spracheingabe">${listening ? "■" : "🎤"}</button>
-        <textarea id="msg" rows="1" placeholder="${listening ? "Ich höre zu …" : "Was hast du gegessen?"}">${esc(draft)}</textarea>
-        <button class="send" id="send" ${busy ? "disabled" : ""}>➤</button>
+    return `<div class="composer" id="composer"><div class="inner">${quick}
+      <div class="box ${listening ? "listening" : ""}">
+        ${pendingImg ? `<div class="preview"><img src="${pendingImg.url}" alt="Foto"><span>Foto angehängt</span><button class="link" id="rmimg">entfernen</button></div>` : ""}
+        <textarea id="msg" rows="1" placeholder="${listening ? "Ich höre zu …" : "Was hast du gegessen?"}" aria-label="Nachricht an den Coach">${esc(draft)}</textarea>
+        <div class="tools">
+          <label class="tbtn" title="Foto" aria-label="Foto hinzufügen">📷<input type="file" accept="image/*" id="img" hidden></label>
+          <button class="tbtn mic ${listening ? "on" : ""}" id="mic" type="button" aria-label="${listening ? "Aufnahme stoppen" : "Spracheingabe"}" title="Spracheingabe">${listening ? "■" : "🎤"}</button>
+          <div class="grow"></div>
+          <button class="send" id="send" aria-label="Senden" ${busy ? "disabled" : ""}>➤</button>
+        </div>
       </div></div></div>`;
   }
 
   function scrollDown() { requestAnimationFrame(() => window.scrollTo(0, document.body.scrollHeight)); }
+  // Der Chat bekommt unten genau so viel Platz, wie die Eingabe-Box gerade hoch ist
+  function syncComposer() {
+    const c = document.getElementById("composer");
+    if (c) document.documentElement.style.setProperty("--composer-h", c.offsetHeight + "px");
+  }
+  window.addEventListener("resize", () => { const t = document.getElementById("msg"); if (t) t.dispatchEvent(new Event("input")); });
 
   function bindCoach() {
     const ta = root.querySelector("#msg");
-    const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(140, ta.scrollHeight) + "px"; };
+    const grow = () => {
+      const max = Math.round(window.innerHeight * 0.45);
+      ta.style.height = "auto";
+      ta.style.height = Math.min(max, ta.scrollHeight) + "px";
+      ta.style.overflowY = ta.scrollHeight > max ? "auto" : "hidden";
+      ta.scrollTop = ta.scrollHeight;   // beim Diktieren immer das Ende zeigen
+      syncComposer();
+    };
     ta.oninput = () => { draft = ta.value; grow(); };
     grow();
     root.querySelectorAll("[data-q]").forEach(b => b.onclick = () => {
@@ -529,7 +544,7 @@
         clearTimeout(silenceTimer); clearTimeout(maxTimer);
         listening = false; rec = null;
         const m = root.querySelector("#mic");
-        if (m) { m.classList.remove("on"); m.textContent = "🎤"; m.setAttribute("aria-label", "Spracheingabe"); }
+        if (m) { m.classList.remove("on"); m.textContent = "🎤"; m.setAttribute("aria-label", "Spracheingabe"); const bx = m.closest(".box"); if (bx) bx.classList.remove("listening"); }
         const t = root.querySelector("#msg");
         if (t) {
           t.placeholder = "Was hast du gegessen?"; t.focus();
@@ -540,6 +555,7 @@
       try {
         rec.start(); listening = true;
         mic.classList.add("on"); mic.textContent = "■"; mic.setAttribute("aria-label", "Aufnahme stoppen");
+        const bx = mic.closest(".box"); if (bx) bx.classList.add("listening");
         ta.placeholder = "Ich höre zu …";
         toast("Ich höre zu … sprich einfach los.");
         armSilence();
