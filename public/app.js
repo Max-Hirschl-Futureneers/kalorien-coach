@@ -59,7 +59,7 @@
     clearTimeout(timer);
     const data = await res.json().catch(() => ({ error: "Unerwartete Antwort vom Server.", code: "ANTWORT" }));
     if (!res.ok) {
-      const err = new ApiError(res.status, data.error || "Fehler", data.code || "HTTP" + res.status);
+      const err = new ApiError(res.status, data.error || "Fehler", (data.code || "HTTP" + res.status) + (data.detail ? " · " + data.detail : ""));
       if (res.status === 401 && path !== "/api/login") {
         token = null; S = null; store.del("kc_token");
         await showDialog({ title: "Bitte neu anmelden", text: "Deine Anmeldung ist abgelaufen. Das passiert aus Sicherheitsgründen ab und zu. Deine Daten sind alle noch da." });

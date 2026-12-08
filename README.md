@@ -101,6 +101,8 @@ Die App zeigt Fehler als verständliche Meldung mit einem kleinen **Fehlercode**
 | `CLAUDE_SCHLUESSEL` | API-Schlüssel ungültig oder gelöscht | `ANTHROPIC_API_KEY` bei Cloudflare neu setzen |
 | `CLAUDE_GUTHABEN` | Guthaben aufgebraucht | Auf platform.claude.com aufladen |
 | `CLAUDE_MODELL` | Modellname falsch | Variable `MODEL` prüfen oder löschen |
+| `CLAUDE_WORKSPACE` | Schlüssel mit „Scope: Organization“ braucht eine Workspace-ID | Secret `ANTHROPIC_WORKSPACE_ID` setzen (ID aus der Claude Console unter *Workspaces*) oder einen Schlüssel mit Workspace-Scope anlegen |
+| `CLAUDE_400` | Claude hat die Anfrage abgelehnt | Der Text nach dem Code nennt den genauen Grund |
 | `SETUP_TOKEN`, `SETUP_API` | Secret fehlt | Unter *Runtime variables and secrets* eintragen |
 | `HTTP429` | Tageslimit pro Person erreicht | `DAILY_LIMIT` erhöhen oder bis morgen warten |
 | `SERVER` | Unerwarteter Fehler | Cloudflare → Worker → *Observability/Logs* ansehen |

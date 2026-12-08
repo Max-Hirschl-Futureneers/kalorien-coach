@@ -368,27 +368,34 @@ async function callClaude(env, body) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
-      "x-api-key": env.ANTHROPIC_API_KEY,
+      "x-api-key": String(env.ANTHROPIC_API_KEY || "").trim(),
       "anthropic-version": "2023-06-01",
       "content-type": "application/json",
+      // Nur nötig bei Schlüsseln mit "Scope: Organization" (siehe README)
+      ...(env.ANTHROPIC_WORKSPACE_ID ? { "anthropic-workspace-id": String(env.ANTHROPIC_WORKSPACE_ID).trim() } : {}),
     },
     body: JSON.stringify({ model: env.MODEL || DEFAULT_MODEL, ...body }),
   });
   if (!res.ok) {
     const t = await res.text();
     console.error("Anthropic-Fehler", res.status, t.slice(0, 500));
+    let detail = "";
+    try { const j = JSON.parse(t); detail = ((j.error && (j.error.type + ": " + j.error.message)) || "").slice(0, 300); } catch { detail = t.slice(0, 200); }
     const low = t.toLowerCase();
+    const E = (st, msg, code) => { const e = new HttpError(st, msg, code); e.detail = detail; return e; };
     if (res.status === 401 || res.status === 403)
-      throw new HttpError(502, "Der Zugang zu Claude wird gerade nicht akzeptiert. Bitte Max Bescheid geben.", "CLAUDE_SCHLUESSEL");
+      throw E(502, "Der Zugang zu Claude wird gerade nicht akzeptiert. Bitte Max Bescheid geben.", "CLAUDE_SCHLUESSEL");
     if (low.includes("credit balance") || low.includes("billing"))
-      throw new HttpError(502, "Das Guthaben für den Coach ist aufgebraucht. Bitte Max Bescheid geben – deine Einträge sind sicher gespeichert.", "CLAUDE_GUTHABEN");
+      throw E(502, "Das Guthaben für den Coach ist aufgebraucht. Bitte Max Bescheid geben – deine Einträge sind sicher gespeichert.", "CLAUDE_GUTHABEN");
+    if (low.includes("workspace"))
+      throw E(502, "Der Claude-Zugang braucht noch eine Workspace-Angabe. Bitte Max Bescheid geben.", "CLAUDE_WORKSPACE");
     if (res.status === 404 || low.includes("model"))
-      throw new HttpError(502, "Das eingestellte Claude-Modell wurde nicht gefunden. Bitte Max Bescheid geben.", "CLAUDE_MODELL");
+      throw E(502, "Das eingestellte Claude-Modell wurde nicht gefunden. Bitte Max Bescheid geben.", "CLAUDE_MODELL");
     if (res.status === 429)
-      throw new HttpError(503, "Gerade kommen zu viele Anfragen gleichzeitig. Bitte in einer Minute nochmal versuchen.", "CLAUDE_LIMIT");
+      throw E(503, "Gerade kommen zu viele Anfragen gleichzeitig. Bitte in einer Minute nochmal versuchen.", "CLAUDE_LIMIT");
     if (res.status === 529 || res.status >= 500)
-      throw new HttpError(503, "Claude ist gerade überlastet. Bitte in ein, zwei Minuten nochmal versuchen – deine Nachricht bleibt im Feld stehen.", "CLAUDE_UEBERLASTET");
-    throw new HttpError(502, "Der Coach konnte die Nachricht gerade nicht verarbeiten. Bitte nochmal versuchen.", "CLAUDE_" + res.status);
+      throw E(503, "Claude ist gerade überlastet. Bitte in ein, zwei Minuten nochmal versuchen – deine Nachricht bleibt im Feld stehen.", "CLAUDE_UEBERLASTET");
+    throw E(502, "Der Coach konnte die Nachricht gerade nicht verarbeiten. Bitte nochmal versuchen.", "CLAUDE_" + res.status);
   }
   return res.json();
 }
@@ -683,7 +690,7 @@ export default {
       const data = await handle(req, env);
       return json(data, 200, headers);
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message, code: e.code || "HTTP" + e.status }, e.status, headers);
+      if (e instanceof HttpError) return json({ error: e.message, code: e.code || "HTTP" + e.status, ...(e.detail ? { detail: e.detail } : {}) }, e.status, headers);
       if (e instanceof SyntaxError) return json({ error: "Die Anfrage war nicht lesbar.", code: "JSON" }, 400, headers);
       console.error("Unerwarteter Fehler", e && e.stack || e);
       return json({ error: "Ein unerwarteter Fehler auf dem Server. Bitte nochmal versuchen – wenn es bleibt, Max Bescheid geben.", code: "SERVER" }, 500, headers);
