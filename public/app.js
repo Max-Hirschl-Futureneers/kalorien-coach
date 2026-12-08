@@ -17,6 +17,7 @@
   let draft = "";
   let pendingUser = null;    // optimistische Nachricht
   let errorMsg = "";
+  let chatErr = null;        // {title, text, retry, code}
   const ob = { step: 0, p: { geschlecht: "w", alltag: "sitzend", modus: "abnehmen", ernaehrung: "alles", zyklus: true } };
 
   const root = document.getElementById("app");
@@ -34,23 +35,118 @@
   const dLabel = d => { const x = new Date(d + "T12:00:00"); return `${WD[x.getDay()]} ${x.getDate()}.${x.getMonth() + 1}.`; };
   const addDays = (date, n) => { const d = new Date(date + "T12:00:00"); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
+  class ApiError extends Error {
+    constructor(status, message, code) { super(message); this.status = status; this.code = code || ""; }
+  }
+
   async function api(path, method, body) {
     const sep = path.includes("?") ? "&" : "?";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 90000);
     let res;
     try {
       res = await fetch(`${API}${path}${sep}datum=${today()}`, {
         method: method || "GET",
         headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
         body: body ? JSON.stringify(body) : undefined,
+        signal: ctrl.signal,
       });
-    } catch {
-      throw new Error("Keine Verbindung zum Server. Bist du online?");
+    } catch (e) {
+      clearTimeout(timer);
+      if (e && e.name === "AbortError") throw new ApiError(-1, "Zeitüberschreitung", "TIMEOUT");
+      throw new ApiError(0, navigator.onLine === false ? "Offline" : "Keine Verbindung", "NETZ");
     }
-    const data = await res.json().catch(() => ({ error: "Unerwartete Antwort vom Server." }));
-    if (res.status === 401 && path !== "/api/login") { logout(); throw new Error(data.error || "Bitte neu anmelden."); }
-    if (!res.ok) throw new Error(data.error || "Fehler");
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({ error: "Unerwartete Antwort vom Server.", code: "ANTWORT" }));
+    if (!res.ok) {
+      const err = new ApiError(res.status, data.error || "Fehler", data.code || "HTTP" + res.status);
+      if (res.status === 401 && path !== "/api/login") {
+        token = null; S = null; store.del("kc_token");
+        await showDialog({ title: "Bitte neu anmelden", text: "Deine Anmeldung ist abgelaufen. Das passiert aus Sicherheitsgründen ab und zu. Deine Daten sind alle noch da." });
+        render();
+      }
+      throw err;
+    }
     return data;
   }
+
+  // ------------------------------------------------------------ Meldungen & Dialoge
+  // Übersetzt Fehler in verständliche Sprache: was ist passiert, was kannst du tun?
+  function explain(e) {
+    const st = e && e.status, msg = (e && e.message) || "";
+    if (st === 0) return { title: "Keine Verbindung", text: navigator.onLine === false
+      ? "Dein Handy ist gerade offline. Sobald du wieder Internet hast, kannst du es nochmal versuchen."
+      : "Der Server antwortet gerade nicht. Prüf kurz dein Internet und versuch es nochmal.", retry: true };
+    if (st === -1) return { title: "Das dauert zu lange", text: "Der Coach hat nicht rechtzeitig geantwortet. Deine Nachricht ist nicht verloren – versuch es einfach nochmal.", retry: true };
+    if (st === 401) return { title: "Anmeldung", text: msg };
+    if (st === 413) return { title: "Foto zu groß", text: "Bitte nimm ein anderes Foto oder einen kleineren Ausschnitt." };
+    if (st === 429) return { title: "Tageslimit erreicht", text: msg + " Deine Einträge von heute sind gespeichert." };
+    if (st === 503) return { title: "Der Coach ist gerade überlastet", text: msg, retry: true };
+    if (st === 502) return { title: "Der Coach ist gerade nicht erreichbar", text: msg, retry: true };
+    if (st >= 500) return { title: "Da ist etwas schiefgelaufen", text: msg || "Ein Fehler auf dem Server. Versuch es gleich nochmal – wenn es bleibt, sag Max Bescheid.", retry: true };
+    if (st === 400) return { title: "Das hat nicht geklappt", text: msg };
+    return { title: "Da ist etwas schiefgelaufen", text: msg || "Unbekannter Fehler.", retry: true };
+  }
+
+  let dialogOpen = null;
+  function showDialog({ title, text, input, buttons, code }) {
+    if (dialogOpen) dialogOpen.close(null);
+    return new Promise(resolve => {
+      const btns = buttons || [{ label: "Okay", value: true, primary: true }];
+      const wrap = document.createElement("div");
+      wrap.className = "dlg-wrap";
+      wrap.innerHTML = `<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-t">
+        <h3 id="dlg-t">${esc(title)}</h3>
+        ${text ? `<p>${esc(text)}</p>` : ""}
+        ${input ? `<input type="text" id="dlg-in" inputmode="${esc(input.mode || "text")}" value="${esc(input.value || "")}" placeholder="${esc(input.placeholder || "")}"><div class="field-err" id="dlg-err"></div>` : ""}
+        ${code ? `<div class="dlg-code">Fehlercode: ${esc(code)}</div>` : ""}
+        <div class="dlg-btns">${btns.map((b, i) => `<button class="btn ${b.primary ? "" : "ghost"} ${b.danger ? "danger" : ""}" data-i="${i}">${esc(b.label)}</button>`).join("")}</div></div>`;
+      document.body.appendChild(wrap);
+      const close = v => { wrap.remove(); dialogOpen = null; resolve(v); };
+      dialogOpen = { close };
+      wrap.querySelectorAll("[data-i]").forEach(b => b.onclick = () => {
+        const def = btns[Number(b.dataset.i)];
+        if (input && def.value === true) {
+          const v = wrap.querySelector("#dlg-in").value;
+          const err = input.validate ? input.validate(v) : "";
+          if (err) { wrap.querySelector("#dlg-err").textContent = err; return; }
+          return close({ value: v });
+        }
+        close(def.value);
+      });
+      wrap.onclick = ev => { if (ev.target === wrap) close(null); };
+      const first = wrap.querySelector("#dlg-in") || wrap.querySelector(".btn:not(.ghost)") || wrap.querySelector(".btn");
+      if (first) setTimeout(() => first.focus(), 50);
+    });
+  }
+  const confirmDialog = (title, text, label, danger) => showDialog({ title, text, buttons: [{ label: "Abbrechen", value: false }, { label: label || "Ja", value: true, primary: true, danger }] });
+
+  function showError(e, onRetry) {
+    const x = explain(e);
+    const buttons = onRetry && x.retry ? [{ label: "Schließen", value: false }, { label: "Nochmal versuchen", value: true, primary: true }] : undefined;
+    return showDialog({ title: x.title, text: x.text, code: e && e.code, buttons }).then(v => { if (v === true && onRetry) onRetry(); });
+  }
+
+  let toastTimer = null;
+  function toast(text, sticky) {
+    let t = document.getElementById("toast");
+    if (!t) { t = document.createElement("div"); t.id = "toast"; t.className = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+    t.textContent = text; t.classList.add("on");
+    clearTimeout(toastTimer);
+    if (!sticky) toastTimer = setTimeout(() => t.classList.remove("on"), 2600);
+  }
+  function hideToast() { const t = document.getElementById("toast"); if (t) t.classList.remove("on"); }
+
+  window.addEventListener("offline", () => toast("Du bist offline – Einträge gehen erst wieder mit Internet.", true));
+  window.addEventListener("online", () => toast("Wieder online ✓"));
+  let crashShown = false;
+  const crash = () => {
+    if (crashShown) return; crashShown = true;
+    showDialog({ title: "Da ist etwas schiefgelaufen", text: "Die App hat einen Fehler bemerkt. Deine Daten sind gespeichert. Lade die Seite einfach neu.",
+      buttons: [{ label: "Neu laden", value: true, primary: true }] }).then(() => location.reload());
+  };
+  window.addEventListener("error", e => { if (e && e.message && !/ResizeObserver/.test(e.message)) crash(); });
+  window.addEventListener("unhandledrejection", e => { if (!(e.reason instanceof ApiError)) crash(); });
 
   function logout() { token = null; S = null; store.del("kc_token"); render(); }
 
@@ -94,14 +190,14 @@
   // ------------------------------------------------------------ Start
   async function boot() {
     if (token) {
-      try { S = await api("/api/state"); } catch (e) { errorMsg = e.message; }
+      try { S = await api("/api/state"); } catch (e) { if (e.status !== 401) errorMsg = explain(e).text; }
     }
     render();
   }
 
   function render() {
     if (!token) return renderLogin();
-    if (!S) return (root.innerHTML = `<div class="wrap"><div class="card center">${errorMsg ? esc(errorMsg) : "Lädt …"}<br><br><button class="btn ghost" id="retry">Nochmal versuchen</button> <button class="link" id="lo">Abmelden</button></div></div>`,
+    if (!S) return (root.innerHTML = `<div class="wrap"><div class="hero"><div class="logo">🌱</div></div><div class="card center">${errorMsg ? `<h2>Das hat nicht geklappt</h2><p>${esc(errorMsg)}</p>` : "Lädt …"}<br><button class="btn" id="retry">Nochmal versuchen</button><br><br><button class="link" id="lo">Abmelden</button></div></div>`,
       root.querySelector("#retry").onclick = () => { errorMsg = ""; boot(); }, root.querySelector("#lo").onclick = logout);
     if (!S.profile || !S.profile.onboarded) return renderOnboarding();
     renderMain();
@@ -130,7 +226,12 @@
         S = await api("/api/state");
         if (S.profile && S.profile.name) Object.assign(ob.p, S.profile);
         render();
-      } catch (e) { errorMsg = e.message; renderLogin(); }
+      } catch (e) {
+        if (e.status === 401) errorMsg = "Name oder PIN stimmt nicht. Tipp: Den Namen klein schreiben, z. B. „dani“, und die PIN genau so wie von Max.";
+        else if (e.status === 500) errorMsg = (e.message || "") + " Bitte Max Bescheid geben.";
+        else { errorMsg = ""; showError(e); }
+        renderLogin();
+      }
     };
   }
 
@@ -141,6 +242,27 @@
     const bmr = 10 * w + 6.25 * h - 5 * a + (p.geschlecht === "m" ? 5 : -161);
     const alltag = bmr * ({ sitzend: 1.2, gemischt: 1.3, aktiv: 1.4 }[p.alltag] || 1.2);
     return { bmr: Math.round(bmr), alltag: Math.round(alltag), eiweiss: [Math.round(w * 1.4 / 5) * 5, Math.round(w * 1.7 / 5) * 5] };
+  }
+
+  function validateStep(s, p) {
+    const e = {};
+    if (s === 1) {
+      if (!String(p.name || "").trim()) e.name = "Wie dürfen wir dich nennen?";
+      if (p.alter === "" || p.alter == null) e.alter = "Bitte dein Alter eintragen.";
+      else if (p.alter < 16 || p.alter > 100) e.alter = "Bitte ein Alter zwischen 16 und 100.";
+      if (p.groesse === "" || p.groesse == null) e.groesse = "Bitte deine Größe in cm eintragen.";
+      else if (p.groesse > 1 && p.groesse < 2.5) e.groesse = "Bitte in Zentimetern, z. B. 168 statt 1,68.";
+      else if (p.groesse < 120 || p.groesse > 230) e.groesse = "Bitte die Größe in cm, z. B. 168.";
+      if (p.gewicht === "" || p.gewicht == null) e.gewicht = "Bitte dein Gewicht in kg eintragen, z. B. 66,4.";
+      else if (p.gewicht < 35 || p.gewicht > 250) e.gewicht = "Bitte das Gewicht in kg, z. B. 66,4.";
+    }
+    if (s === 3 && p.modus !== "halten") {
+      if (p.zielgewicht === "" || p.zielgewicht == null) e.zielgewicht = "Bitte ein Zielgewicht eintragen – oder oben „Gewicht halten“ wählen.";
+      else if (Number(p.zielgewicht) >= Number(p.gewicht)) e.zielgewicht = "Das Ziel liegt nicht unter deinem Gewicht – dann passt „Gewicht halten“ besser.";
+      if (p.zielwochen === "" || p.zielwochen == null) e.zielwochen = "In wie vielen Wochen? z. B. 12";
+      else if (p.zielwochen < 1 || p.zielwochen > 104) e.zielwochen = "Bitte zwischen 1 und 104 Wochen.";
+    }
+    return e;
   }
 
   function renderOnboarding() {
@@ -225,22 +347,39 @@
       el.onchange = () => { upd(); if (s === 3 && "num" in el.dataset) renderOnboarding(); };
     });
     root.querySelectorAll("[data-ch]").forEach(b => b.onclick = () => { p[b.dataset.ch] = b.dataset.v; renderOnboarding(); });
-    if (errorMsg) { const e = root.querySelector("#err"); if (e) e.scrollIntoView({ block: "center", behavior: "smooth" }); }
-    const back = root.querySelector("#back"); if (back) back.onclick = () => { ob.step--; errorMsg = ""; renderOnboarding(); };
+    // Hinweise direkt am Feld
+    let firstBad = null;
+    for (const [k, m] of Object.entries(ob.errs || {})) {
+      const el = root.querySelector(`[data-k="${k}"]`);
+      if (!el) continue;
+      el.classList.add("invalid");
+      el.setAttribute("aria-invalid", "true");
+      const d = document.createElement("div"); d.className = "field-err"; d.textContent = m;
+      el.insertAdjacentElement("afterend", d);
+      el.addEventListener("input", () => { el.classList.remove("invalid"); d.remove(); delete ob.errs[k]; }, { once: true });
+      firstBad = firstBad || el;
+    }
+    if (firstBad) { firstBad.scrollIntoView({ block: "center", behavior: "smooth" }); }
+    else if (errorMsg) { const e = root.querySelector("#err"); if (e) e.scrollIntoView({ block: "center", behavior: "smooth" }); }
+    const back = root.querySelector("#back"); if (back) back.onclick = () => { ob.step--; errorMsg = ""; ob.errs = {}; renderOnboarding(); };
     root.querySelector("#next").onclick = async () => {
+      // aktuelle Feldwerte sicher übernehmen (falls "input" nicht ausgelöst wurde, z. B. Autofill)
+      root.querySelectorAll("[data-k]").forEach(el => { p[el.dataset.k] = el.type === "checkbox" ? el.checked : ("num" in el.dataset ? toNum(el.value) : el.value); });
       errorMsg = "";
-      if (s === 1) {
-        const fehlt = [!p.name && "Name", !p.alter && "Alter", !p.groesse && "Größe", !p.gewicht && "Gewicht"].filter(Boolean);
-        if (fehlt.length) { errorMsg = "Bitte noch ausfüllen: " + fehlt.join(", ") + "."; return renderOnboarding(); }
+      ob.errs = validateStep(s, p);
+      if (Object.keys(ob.errs).length) {
+        errorMsg = Object.keys(ob.errs).length === 1 ? "Bitte schau dir das markierte Feld an." : "Bitte schau dir die markierten Felder an.";
+        return renderOnboarding();
       }
-      if (s === 1 && (p.alter < 16 || p.alter > 100 || p.groesse < 120 || p.groesse > 230 || p.gewicht < 35 || p.gewicht > 250)) { errorMsg = "Bitte prüf deine Angaben."; return renderOnboarding(); }
-      if (s === 3 && p.modus !== "halten" && (!p.zielgewicht || !p.zielwochen)) { errorMsg = "Bitte Zielgewicht und Wochen angeben – oder „Gewicht halten“ wählen."; return renderOnboarding(); }
       if (s < N - 1) { ob.step++; return renderOnboarding(); }
       const btn = root.querySelector("#next"); btn.disabled = true; btn.textContent = "Speichere …";
       try {
         S = await api("/api/profile", "PUT", { profile: { ...p, onboarded: true } });
         tab = "coach"; render();
-      } catch (e) { errorMsg = e.message; renderOnboarding(); }
+      } catch (e) {
+        btn.disabled = false; btn.textContent = "Los geht's 🌱";
+        if (e.status !== 401) showError(e, () => root.querySelector("#next") && root.querySelector("#next").click());
+      }
     };
   }
 
@@ -255,7 +394,7 @@
     root.innerHTML = `<div class="wrap">${content}</div>
       ${tab === "coach" ? composerHtml() : ""}
       <nav class="tabs"><div class="inner">${tabs.map(([k, ic, t]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}"><span class="ic">${ic}</span>${t}</button>`).join("")}</div></nav>`;
-    root.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; errorMsg = ""; renderMain(); if (tab === "coach") scrollDown(); });
+    root.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { stopVoice(); tab = b.dataset.tab; errorMsg = ""; renderMain(); if (tab === "coach") scrollDown(); });
     if (tab === "coach") bindCoach();
     if (tab === "uebersicht") bindDashboard();
     if (tab === "protokoll") bindProtokoll();
@@ -276,7 +415,8 @@
     }
     for (const m of msgs) html += `<div class="msg ${m.role === "assistant" ? "assistant" : "user"}">${m.role === "assistant" ? md(m.text) : esc(m.text).replace(/\n/g, "<br>")}${m.ts ? `<span class="ts">${esc(m.ts.slice(11))}</span>` : ""}</div>`;
     if (pendingUser) html += `<div class="msg user">${esc(pendingUser).replace(/\n/g, "<br>")}</div><div class="msg assistant pending">Rechne …</div>`;
-    if (errorMsg) html += `<div class="msg assistant"><span class="error">${esc(errorMsg)}</span></div>`;
+    if (chatErr) html += `<div class="msg assistant msg-err" role="alert"><b>${esc(chatErr.title)}</b><p>${esc(chatErr.text)}</p>
+      ${chatErr.retry ? `<button class="btn small" id="retrysend">Nochmal senden</button>` : ""}${chatErr.code ? `<span class="ts">Fehlercode: ${esc(chatErr.code)}</span>` : ""}</div>`;
     html += `</div>`;
     return html;
   }
@@ -288,7 +428,8 @@
       <div class="inner" style="flex-direction:column;align-items:stretch">${quick}
       <div class="row" style="align-items:flex-end">
         <label class="icon" style="margin:0;display:flex;align-items:center;justify-content:center" title="Foto">📷<input type="file" accept="image/*" id="img" hidden></label>
-        <textarea id="msg" rows="1" placeholder="Was hast du gegessen?">${esc(draft)}</textarea>
+        <button class="icon mic ${listening ? "on" : ""}" id="mic" type="button" aria-label="${listening ? "Aufnahme stoppen" : "Spracheingabe"}" title="Spracheingabe">${listening ? "■" : "🎤"}</button>
+        <textarea id="msg" rows="1" placeholder="${listening ? "Ich höre zu …" : "Was hast du gegessen?"}">${esc(draft)}</textarea>
         <button class="send" id="send" ${busy ? "disabled" : ""}>➤</button>
       </div></div></div>`;
   }
@@ -305,16 +446,66 @@
       if (q.endsWith(": ")) { draft = q; ta.value = q; ta.focus(); grow(); } else { draft = q; send(); }
     });
     root.querySelector("#send").onclick = send;
+    const rs = root.querySelector("#retrysend"); if (rs) rs.onclick = () => { chatErr = null; send(); };
+    bindVoice(ta, grow);
     ta.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); } };
     const img = root.querySelector("#img");
     img.onchange = async () => {
       const f = img.files && img.files[0];
       if (!f) return;
-      try { pendingImg = await shrink(f); } catch { errorMsg = "Das Foto konnte nicht gelesen werden."; }
+      try { pendingImg = await shrink(f); } catch { showDialog({ title: "Foto konnte nicht gelesen werden", text: "Versuch es mit einem anderen Foto oder mach ein neues. Bilder im HEIC-Format aus manchen Apps gehen nicht immer – ein Screenshot davon funktioniert." }); }
       renderMain(); scrollDown();
     };
     const rm = root.querySelector("#rmimg"); if (rm) rm.onclick = () => { pendingImg = null; renderMain(); };
     scrollDown();
+  }
+
+  // Spracheingabe über die Web Speech API (Safari/Chrome). Sonst Hinweis auf das Tastatur-Mikrofon.
+  let rec = null, listening = false;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function stopVoice() { if (rec) { try { rec.stop(); } catch {} } }
+  function bindVoice(ta, grow) {
+    const mic = root.querySelector("#mic");
+    if (!mic) return;
+    mic.onclick = () => {
+      if (listening) return stopVoice();
+      if (!SR) {
+        return showDialog({ title: "Spracheingabe", text: "Dein Browser unterstützt die Spracheingabe hier nicht direkt. Tipp einfach ins Textfeld und dann auf das Mikrofon 🎤 deiner Handy-Tastatur – das funktioniert immer." })
+          .then(() => ta.focus());
+      }
+      const base = ta.value.trim();
+      rec = new SR();
+      rec.lang = "de-DE"; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+      let finalText = "";
+      rec.onresult = ev => {
+        let interim = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const r = ev.results[i];
+          if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
+        }
+        draft = [base, (finalText + " " + interim).trim()].filter(Boolean).join(" ");
+        ta.value = draft; grow();
+      };
+      rec.onerror = ev => {
+        const c = ev && ev.error;
+        if (c === "not-allowed" || c === "service-not-allowed") showDialog({ title: "Mikrofon nicht erlaubt", text: "Bitte erlaube den Zugriff aufs Mikrofon. iPhone: Einstellungen → Safari → Mikrofon → „Fragen“ oder „Erlauben“, dann die Seite neu laden. Alternativ: das Mikrofon 🎤 auf deiner Tastatur nutzen." });
+        else if (c === "no-speech") toast("Ich habe nichts gehört – tipp nochmal aufs Mikrofon.");
+        else if (c === "network") showDialog({ title: "Spracheingabe braucht Internet", text: "Bitte prüf deine Verbindung oder nutz das Mikrofon auf deiner Tastatur." });
+        else if (c !== "aborted") toast("Spracheingabe hat nicht geklappt – tipp nochmal aufs Mikrofon.");
+      };
+      rec.onend = () => {
+        listening = false; rec = null;
+        const m = root.querySelector("#mic");
+        if (m) { m.classList.remove("on"); m.textContent = "🎤"; m.setAttribute("aria-label", "Spracheingabe"); }
+        const t = root.querySelector("#msg"); if (t) { t.placeholder = "Was hast du gegessen?"; t.focus(); }
+      };
+      try {
+        rec.start(); listening = true;
+        mic.classList.add("on"); mic.textContent = "■"; mic.setAttribute("aria-label", "Aufnahme stoppen");
+        ta.placeholder = "Ich höre zu …";
+        toast("Ich höre zu … sprich einfach los.");
+      } catch { listening = false; rec = null; toast("Spracheingabe konnte nicht starten – versuch es nochmal."); }
+    };
   }
 
   async function shrink(file) {
@@ -333,7 +524,9 @@
     if (busy) return;
     const text = draft.trim();
     if (!text && !pendingImg) return;
-    busy = true; errorMsg = "";
+    if (navigator.onLine === false) { showDialog({ title: "Du bist offline", text: "Ohne Internet kann der Coach nicht rechnen. Deine Nachricht bleibt im Feld stehen – schick sie, sobald du wieder online bist." }); return; }
+    stopVoice();
+    busy = true; chatErr = null;
     pendingUser = (pendingImg ? "📷 " : "") + (text || "Foto");
     const img = pendingImg;
     draft = ""; pendingImg = null;
@@ -341,7 +534,8 @@
     try {
       S = await api("/api/chat", "POST", { message: text, image: img ? { type: img.type, data: img.data } : null, zeit: nowTime() });
     } catch (e) {
-      errorMsg = e.message; draft = text; pendingImg = img;
+      draft = text; pendingImg = img;
+      if (e.status !== 401) chatErr = { ...explain(e), code: e.code };
     }
     busy = false; pendingUser = null;
     if (token) { renderMain(); scrollDown(); }
@@ -402,7 +596,7 @@
       html += `<p class="muted">Hier bekommst du einen freundlichen Rückblick: was gut lief, ein, zwei sanfte Hinweise und eine Antwort an deinen inneren Kritiker. Am besten nach ein paar Tagen Tracken.</p>`;
     }
     html += `<button class="btn ghost block" id="wk" ${busy ? "disabled" : ""}>${busy ? "Schreibe Rückblick …" : wk ? "Rückblick aktualisieren" : "Wochenrückblick erstellen"}</button>
-      ${errorMsg ? `<div class="error">${esc(errorMsg)}</div>` : ""}`;
+`;
     return html;
   }
 
@@ -410,8 +604,11 @@
     const b = root.querySelector("#wk");
     if (b) b.onclick = async () => {
       busy = true; errorMsg = ""; renderMain();
-      try { S = await api("/api/woche", "POST"); } catch (e) { errorMsg = e.message; }
+      let err = null;
+      try { S = await api("/api/woche", "POST"); } catch (e) { err = e; }
       busy = false; renderMain();
+      if (err && err.status !== 401) showError(err, () => root.querySelector("#wk") && root.querySelector("#wk").click());
+      else if (!err) toast("Dein Wochenrückblick ist da 🌿");
     };
   }
 
@@ -494,16 +691,22 @@
 
   function bindProtokoll() {
     root.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
-      if (!confirm("Diesen Eintrag löschen?")) return;
-      try { S = await api("/api/day", "PUT", { datum: b.dataset.d, loeschen_id: b.dataset.del }); renderMain(); } catch (e) { alert(e.message); }
+      if (!(await confirmDialog("Eintrag löschen?", "Der Eintrag wird aus deinem Protokoll entfernt.", "Löschen", true))) return;
+      try { S = await api("/api/day", "PUT", { datum: b.dataset.d, loeschen_id: b.dataset.del }); renderMain(); toast("Gelöscht"); }
+      catch (e) { if (e.status !== 401) showError(e); }
     });
     root.querySelectorAll("[data-w]").forEach(b => b.onclick = async () => {
       const cur = (S.days[b.dataset.w] || {}).gewicht;
-      const v = prompt("Gewicht in kg (leer = löschen):", cur != null ? String(cur).replace(".", ",") : "");
-      if (v === null) return;
-      const n = v.trim() === "" ? null : Number(v.replace(",", "."));
-      if (n !== null && (isNaN(n) || n < 30 || n > 250)) return alert("Bitte eine gültige Zahl eingeben.");
-      try { S = await api("/api/day", "PUT", { datum: b.dataset.w, gewicht: n }); renderMain(); } catch (e) { alert(e.message); }
+      const r = await showDialog({
+        title: `Gewicht am ${dLabel(b.dataset.w)}`, text: "In kg, z. B. 66,4. Leer lassen zum Löschen.",
+        input: { mode: "decimal", value: cur != null ? String(cur).replace(".", ",") : "",
+          validate: v => { const n = toNum(v); return v.trim() === "" || (n !== "" && n >= 30 && n <= 250) ? "" : "Bitte eine Zahl zwischen 30 und 250 eingeben."; } },
+        buttons: [{ label: "Abbrechen", value: false }, { label: "Speichern", value: true, primary: true }],
+      });
+      if (!r || typeof r !== "object") return;
+      const n = r.value.trim() === "" ? null : toNum(r.value);
+      try { S = await api("/api/day", "PUT", { datum: b.dataset.w, gewicht: n }); renderMain(); toast("Gespeichert ✓"); }
+      catch (e) { if (e.status !== 401) showError(e); }
     });
   }
 
@@ -543,8 +746,13 @@
         const k = el.dataset.p;
         upd[k] = el.type === "checkbox" ? el.checked : "num" in el.dataset ? toNum(el.value) : el.value;
       });
-      try { S = await api("/api/profile", "PUT", { profile: upd }); renderMain(); }
-      catch (e) { root.querySelector("#perr").textContent = e.message; }
+      const bad = [];
+      if (upd.alter !== "" && (upd.alter < 16 || upd.alter > 100)) bad.push("Alter (16–100)");
+      if (upd.groesse !== "" && (upd.groesse < 120 || upd.groesse > 230)) bad.push("Größe in cm (z. B. 168)");
+      if (upd.modus !== "halten" && upd.zielgewicht !== "" && (upd.zielgewicht < 35 || upd.zielgewicht > 250)) bad.push("Zielgewicht in kg");
+      if (bad.length) return showDialog({ title: "Bitte kurz prüfen", text: "Diese Angaben passen noch nicht: " + bad.join(", ") + "." });
+      try { S = await api("/api/profile", "PUT", { profile: upd }); renderMain(); toast("Gespeichert ✓"); }
+      catch (e) { if (e.status !== 401) showError(e); }
     };
     root.querySelector("#export").onclick = () => {
       const blob = new Blob([JSON.stringify({ profile: S.profile, days: S.days }, null, 2)], { type: "application/json" });
@@ -553,10 +761,11 @@
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     };
     root.querySelector("#clearchat").onclick = async () => {
-      if (!confirm("Chatverlauf leeren? Deine eingetragenen Werte bleiben erhalten.")) return;
-      try { S = await api("/api/chat-leeren", "POST"); renderMain(); } catch (e) { alert(e.message); }
+      if (!(await confirmDialog("Chatverlauf leeren?", "Deine eingetragenen Werte bleiben erhalten, nur die Nachrichten verschwinden.", "Leeren", true))) return;
+      try { S = await api("/api/chat-leeren", "POST"); renderMain(); toast("Chat geleert"); }
+      catch (e) { if (e.status !== 401) showError(e); }
     };
-    root.querySelector("#logout").onclick = logout;
+    root.querySelector("#logout").onclick = async () => { if (await confirmDialog("Abmelden?", "Deine Daten bleiben gespeichert. Zum Anmelden brauchst du wieder Name und PIN.", "Abmelden")) logout(); };
   }
 
   boot();

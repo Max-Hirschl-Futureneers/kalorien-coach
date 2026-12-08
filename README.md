@@ -88,3 +88,25 @@ Die Adresse unter *Overview → Domains* öffnen (z. B. `https://kalorien-coach.
 
 - Unter *Profil → Meine Daten herunterladen* bekommt jede ihre Daten als JSON-Datei.
 - Alle Daten liegen im KV-Speicher unter `state:<name>` und lassen sich im Cloudflare-Dashboard einsehen oder löschen.
+
+## Wenn etwas hakt – Fehlercodes
+
+Die App zeigt Fehler als verständliche Meldung mit einem kleinen **Fehlercode**. Damit weißt du (Max), wo du schauen musst:
+
+| Code | Bedeutung | Was tun |
+|---|---|---|
+| `NETZ` | Keine Internetverbindung | Verbindung prüfen, nochmal senden |
+| `TIMEOUT` | Antwort dauerte über 90 Sekunden | Nochmal senden |
+| `CLAUDE_UEBERLASTET`, `CLAUDE_LIMIT` | Claude ist kurz überlastet | 1–2 Minuten warten |
+| `CLAUDE_SCHLUESSEL` | API-Schlüssel ungültig oder gelöscht | `ANTHROPIC_API_KEY` bei Cloudflare neu setzen |
+| `CLAUDE_GUTHABEN` | Guthaben aufgebraucht | Auf platform.claude.com aufladen |
+| `CLAUDE_MODELL` | Modellname falsch | Variable `MODEL` prüfen oder löschen |
+| `SETUP_TOKEN`, `SETUP_API` | Secret fehlt | Unter *Runtime variables and secrets* eintragen |
+| `HTTP429` | Tageslimit pro Person erreicht | `DAILY_LIMIT` erhöhen oder bis morgen warten |
+| `SERVER` | Unerwarteter Fehler | Cloudflare → Worker → *Observability/Logs* ansehen |
+
+Schnellcheck der Einrichtung: `https://kalorien-coach.max-hirschl.workers.dev/api/health`
+
+## Spracheingabe
+
+Im Chat gibt es ein 🎤-Symbol. Es nutzt die Spracherkennung des Browsers (Safari, Chrome). Beim ersten Mal fragt das Handy nach dem Mikrofon – bitte erlauben. Klappt es nicht (z. B. wenn die App vom Home-Bildschirm geöffnet wird), geht immer das Mikrofon auf der Handy-Tastatur.

@@ -376,7 +376,19 @@ async function callClaude(env, body) {
   });
   if (!res.ok) {
     const t = await res.text();
-    throw new HttpError(502, "Claude ist gerade nicht erreichbar (" + res.status + "). " + t.slice(0, 200));
+    console.error("Anthropic-Fehler", res.status, t.slice(0, 500));
+    const low = t.toLowerCase();
+    if (res.status === 401 || res.status === 403)
+      throw new HttpError(502, "Der Zugang zu Claude wird gerade nicht akzeptiert. Bitte Max Bescheid geben.", "CLAUDE_SCHLUESSEL");
+    if (low.includes("credit balance") || low.includes("billing"))
+      throw new HttpError(502, "Das Guthaben für den Coach ist aufgebraucht. Bitte Max Bescheid geben – deine Einträge sind sicher gespeichert.", "CLAUDE_GUTHABEN");
+    if (res.status === 404 || low.includes("model"))
+      throw new HttpError(502, "Das eingestellte Claude-Modell wurde nicht gefunden. Bitte Max Bescheid geben.", "CLAUDE_MODELL");
+    if (res.status === 429)
+      throw new HttpError(503, "Gerade kommen zu viele Anfragen gleichzeitig. Bitte in einer Minute nochmal versuchen.", "CLAUDE_LIMIT");
+    if (res.status === 529 || res.status >= 500)
+      throw new HttpError(503, "Claude ist gerade überlastet. Bitte in ein, zwei Minuten nochmal versuchen – deine Nachricht bleibt im Feld stehen.", "CLAUDE_UEBERLASTET");
+    throw new HttpError(502, "Der Coach konnte die Nachricht gerade nicht verarbeiten. Bitte nochmal versuchen.", "CLAUDE_" + res.status);
   }
   return res.json();
 }
@@ -507,7 +519,7 @@ async function checkLimit(env, user, date) {
 
 // ---------------------------------------------------------------- HTTP
 
-class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+class HttpError extends Error { constructor(status, msg, code) { super(msg); this.status = status; this.code = code || ""; } }
 
 function cors(env, req) {
   const origin = req.headers.get("origin") || "";
@@ -585,7 +597,7 @@ async function handle(req, env) {
     const u = String(user || "").trim().toLowerCase();
     const list = users(env);
     await new Promise(r => setTimeout(r, 300)); // bremst Durchprobieren
-    if (!env.TOKEN_SECRET) throw new HttpError(500, "Server noch nicht fertig eingerichtet (TOKEN_SECRET fehlt).");
+    if (!env.TOKEN_SECRET) throw new HttpError(500, "Die App ist noch nicht fertig eingerichtet.", "SETUP_TOKEN");
     if (!list[u] || !timingSafeEqual(String(pin || "").trim(), String(list[u]))) throw new HttpError(401, "Name oder PIN stimmt nicht.");
     return { token: await makeToken(env, u), user: u };
   }
@@ -621,7 +633,8 @@ async function handle(req, env) {
       if (body.image.data.length > MAX_IMAGE_B64) throw new HttpError(413, "Das Foto ist zu groß.");
       image = { type: ["image/jpeg", "image/png", "image/webp"].includes(body.image.type) ? body.image.type : "image/jpeg", data: body.image.data };
     }
-    if (!message && !image) throw new HttpError(400, "Leere Nachricht.");
+    if (!message && !image) throw new HttpError(400, "Die Nachricht ist leer.", "LEER");
+    if (!env.ANTHROPIC_API_KEY) throw new HttpError(500, "Der Coach ist noch nicht fertig eingerichtet.", "SETUP_API");
     await checkLimit(env, user, date);
     const zeit = validTime(body.zeit);
     const reply = await coachChat(env, state, message, image, date, zeit);
@@ -670,8 +683,10 @@ export default {
       const data = await handle(req, env);
       return json(data, 200, headers);
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : 500;
-      return json({ error: e.message || "Fehler" }, status, headers);
+      if (e instanceof HttpError) return json({ error: e.message, code: e.code || "HTTP" + e.status }, e.status, headers);
+      if (e instanceof SyntaxError) return json({ error: "Die Anfrage war nicht lesbar.", code: "JSON" }, 400, headers);
+      console.error("Unerwarteter Fehler", e && e.stack || e);
+      return json({ error: "Ein unerwarteter Fehler auf dem Server. Bitte nochmal versuchen – wenn es bleibt, Max Bescheid geben.", code: "SERVER" }, 500, headers);
     }
   },
 };
