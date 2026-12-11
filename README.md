@@ -42,7 +42,7 @@ Cloudflare → *Workers & Pages* → `kalorien-coach` → *Settings → Variable
 | `TOKEN_SECRET` | eine lange, zufällige Zeichenkette (z. B. 40 Zeichen aus dem Passwort-Generator) |
 | `USERS` | `{"dani":"PIN-für-Dani","nina":"PIN-für-Nina"}` – Namen klein, PINs frei wählbar (mind. 6 Ziffern empfohlen) |
 
-Optional (Typ Text): `MODEL` (Standard `claude-sonnet-5-5`), `DAILY_LIMIT` (Nachrichten pro Person und Tag, Standard `80`).
+Optional (Typ Text): `MODEL` (Standard `claude-sonnet-5-5`), `MODEL_EINFACH` (Standard `claude-haiku-5-5`), `SPARMODUS` (`aus` = immer `MODEL`), `DAILY_LIMIT` (Nachrichten pro Person und Tag, Standard `80`).
 
 Danach unter *Deployments* einmal **Retry build** bzw. neu deployen, damit die Secrets sicher aktiv sind.
 
@@ -83,6 +83,13 @@ Die Adresse unter *Overview → Domains* öffnen (z. B. `https://kalorien-coach.
 - Anmeldung mit Name und PIN; nach falscher PIN wird kurz gebremst.
 - Pro Person gilt ein Tageslimit (`DAILY_LIMIT`), zusätzlich schützt das Monatslimit in der Anthropic-Console.
 - Fotos werden im Browser verkleinert und nur zur Auswertung an Claude geschickt, nicht gespeichert.
+
+### Kosten sparen
+
+- **Prompt-Caching:** Die festen Coach-Anweisungen und die Werkzeuge werden bei Anthropic zwischengespeichert. Wiederholtes Lesen kostet nur ca. 10 %. Auch die Werkzeug-Runden einer Antwort lesen Verlauf und Nachricht aus dem Cache.
+- **Kürzerer Verlauf:** Claude bekommt nur die letzten 10 Chat-Nachrichten. Alles Wichtige steht ohnehin in den gespeicherten Einträgen und Notizen.
+- **Sparmodus (Standard: an):** Einfache Einträge ohne Foto und ohne Frage („2 Brötchen mit Ei“, „77,1 und 22,3“) beantwortet `MODEL_EINFACH` (Haiku). Fotos, Fragen, Gefühle, Korrekturen, Gesundheit, Zyklus, Wochenrückblick und die ersten Nachrichten bleiben bei `MODEL` (Sonnet). Ist Haiku nicht erreichbar, springt automatisch Sonnet ein.
+- **Ausschalten:** Variable `SPARMODUS` = `aus` → immer Sonnet. Die Prüfseite `/api/health` zeigt, ob der Sparmodus an ist.
 
 ## Daten
 

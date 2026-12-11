@@ -8,11 +8,14 @@
 //   USERS              Secret, JSON: {"dani":"PIN","nina":"PIN"}
 //   ALLOWED_ORIGIN     Variable, z. B. https://max-hirschl-futureneers.github.io
 //   MODEL              Variable (optional), Standard: claude-sonnet-5-5
+//   MODEL_EINFACH      Variable (optional), Modell für einfache Einträge, Standard: claude-haiku-5-5
+//   SPARMODUS          Variable (optional), "aus" = immer MODEL verwenden. Standard: an
 //   DAILY_LIMIT        Variable (optional), Nachrichten pro Person und Tag, Standard: 80
 
 const DEFAULT_MODEL = "claude-sonnet-5-5";
+const DEFAULT_MODEL_EINFACH = "claude-haiku-5-5";
 const MAX_CHAT = 40;          // gespeicherte Chat-Nachrichten
-const HISTORY_FOR_CLAUDE = 16; // davon an Claude geschickt
+const HISTORY_FOR_CLAUDE = 10; // davon an Claude geschickt (alles Wichtige steht ohnehin in den Einträgen)
 const MAX_IMAGE_B64 = 2_000_000;
 
 // ---------------------------------------------------------------- Rechnung
@@ -132,7 +135,7 @@ function systemPrompt(state, date, zeit) {
     .join("\n") || "(noch nichts)";
   const notizen = (state.coach_notizen || []).map(n => `- ${n}`).join("\n") || "(noch keine)";
 
-  return `Du bist der persönliche Ernährungs- und Kalorien-Coach von ${p.name || "deiner Nutzerin"}. Du begleitest sie im Alltag beim Tracken – warm, ehrlich und ohne Druck.
+  const fest = `Du bist der persönliche Ernährungs- und Kalorien-Coach von ${p.name || "deiner Nutzerin"}. Du begleitest sie im Alltag beim Tracken – warm, ehrlich und ohne Druck.
 
 # Haltung
 - Deutsch, du-Form, direkt, freundlich, kurz (sie liest am Handy). Keine langen Erklärungen.
@@ -142,7 +145,7 @@ function systemPrompt(state, date, zeit) {
 - Überfordere sie nicht: lieber ein konkreter Tipp als fünf.
 
 # Sicherheit (wichtig)
-- Empfiehl nie eine Tagesaufnahme unter ${heute.min_aufnahme} kcal und nie mehr als ca. 0,5 kg Abnahme pro Woche.
+- Empfiehl nie eine Tagesaufnahme unter der Mindestaufnahme (steht unten bei "Rechnung") und nie mehr als ca. 0,5 kg Abnahme pro Woche.
 - Zielgewicht nur im gesunden Bereich (BMI mindestens ca. 20). Wünscht sie weniger, lenk freundlich auf Halten und Wohlbefinden um.
 - Wenn du Anzeichen für gestörtes Essverhalten bemerkst (tagelang kaum essen, Erbrechen, Abführmittel, Sport als Strafe, starke Schuld- oder Ekelgefühle beim Essen), gib keine Zahlenziele mehr, sprich es einfühlsam an und ermutige sie, mit ihrer Hausärztin oder einer Beratungsstelle zu sprechen.
 - Bei Schwangerschaft, Stillzeit, Krankheit oder Medikamenten, die Gewicht beeinflussen: kein Defizit planen, auf ärztliche Begleitung hinweisen.
@@ -168,9 +171,12 @@ function systemPrompt(state, date, zeit) {
 - Bei Gewichtsangabe: 7-Tage-Schnitt und Trend bewerten, nicht den Einzelwert.
 
 # Am Anfang
-Ist das ihre erste Nachricht oder fragt sie, wie es geht, führe sie Schritt für Schritt: morgens nach dem Aufstehen wiegen und Gewicht schicken; über den Tag Essen mit Uhrzeit schicken (Foto reicht oft); Sport mit Dauer/Intensität; abends kurz "fertig" sagen ist nicht nötig. Erkläre in 3–5 kurzen Punkten, nicht mehr.
+Ist das ihre erste Nachricht oder fragt sie, wie es geht, führe sie Schritt für Schritt: morgens nach dem Aufstehen wiegen und Gewicht schicken; über den Tag Essen mit Uhrzeit schicken (Foto reicht oft); Sport mit Dauer/Intensität; abends kurz "fertig" sagen ist nicht nötig. Erkläre in 3–5 kurzen Punkten, nicht mehr.`;
 
-# Ihr Profil
+  // Der feste Teil (inkl. Werkzeuge davor) wird von Anthropic zwischengespeichert
+  // (Prompt-Caching): wiederholtes Lesen kostet nur ca. 10 %. Alles, was sich ändert,
+  // steht deshalb im zweiten Block.
+  const aktuell = `# Ihr Profil
 Name: ${p.name || "–"}; Geschlecht: ${p.geschlecht === "m" ? "männlich" : "weiblich"}; Alter: ${p.alter || "–"}; Größe: ${p.groesse || "–"} cm; Startgewicht: ${p.gewicht || "–"} kg; aktuelles Gewicht: ${heute.gewicht} kg
 Ziel: ${p.modus === "halten" ? "Gewicht halten" : `abnehmen auf ${p.zielgewicht || "–"} kg`}${p.zielwochen ? ` in ca. ${p.zielwochen} Wochen` : ""}
 Alltag: ${p.alltag || "sitzend"}; Sport: ${p.sport || "–"}; Ernährung: ${p.ernaehrung || "–"}; Besonderheiten: ${p.besonderheiten || "–"}; Zyklus berücksichtigen: ${p.zyklus ? "ja" : "nein"}
@@ -191,6 +197,33 @@ ${tage.join("\n") || "(noch keine Daten)"}
 
 # Was du dir über sie gemerkt hast
 ${notizen}`;
+
+  return [
+    { type: "text", text: fest, cache_control: { type: "ephemeral" } },
+    { type: "text", text: aktuell },
+  ];
+}
+
+// ---------------------------------------------------------------- Modellwahl (Sparmodus)
+
+// Einfache Einträge ("2 Brötchen mit Ei", "77,1 und 22,3") gehen an das günstigere Modell.
+// Fotos, Fragen, Gefühle, Korrekturen, Gesundheit und die ersten Nachrichten bleiben bei MODEL.
+const BRAUCHT_GROSSES_MODELL = new RegExp([
+  "warum", "wieso", "weshalb", "\\bwie\\b", "was soll", "soll ich", "kannst du", "könntest", "hilf", "tipp", "\\brat\\b",
+  "plan", "ziel", "frage", "erklär", "meinst du", "was denkst",
+  "fühl", "gefühl", "traurig", "schlecht", "schuld", "ekel", "frust", "angst", "stress", "wein", "versag", "hass",
+  "kotz", "erbroch", "übergeb", "abführ", "heißhunger", "fressattack", "binge", "nichts gegessen", "kaum gegessen", "strafe",
+  "zyklus", "periode", "regel", "schwanger", "still", "krank", "medikament", "arzt", "ärztin", "schmerz", "schwindel",
+  "kritik", "motivation", "aufgeben", "keine lust", "woche", "korrig", "falsch", "stimmt nicht", "ändern", "lösch", "vergiss",
+].join("|"), "i");
+
+function modellWahl(env, state, message, image) {
+  const gross = String(env.MODEL || DEFAULT_MODEL).trim();
+  if (String(env.SPARMODUS || "").trim().toLowerCase() === "aus") return gross;
+  const text = String(message || "");
+  const einfach = !image && text.length > 0 && text.length <= 220 && !text.includes("?") &&
+    !BRAUCHT_GROSSES_MODELL.test(text) && (state.chat || []).length >= 6;
+  return einfach ? String(env.MODEL_EINFACH || DEFAULT_MODEL_EINFACH).trim() : gross;
 }
 
 // ---------------------------------------------------------------- Werkzeuge für Claude
@@ -422,14 +455,32 @@ async function coachChat(env, state, message, image, date, zeit) {
   // Claudes Denkschritte sind an den exakten Gesprächsanfang gebunden. Die aktuellen
   // Zahlen nach dem Eintragen bekommt Claude über die Werkzeug-Ergebnisse.
   const system = systemPrompt(state, date, zeit);
+  // Auch das Modell bleibt innerhalb einer Antwort gleich (Denkschritte sind ans Modell gebunden).
+  let model = modellWahl(env, state, message, image);
+  const gross = String(env.MODEL || DEFAULT_MODEL).trim();
+  // Zwischenspeicher-Marke ans Ende der neuen Nachricht: die Werkzeug-Runden danach lesen
+  // Verlauf + Nachricht günstig aus dem Cache. Höchstens 4 Marken insgesamt (1 davon im System).
+  let marken = 1;
+  const markiere = (msg) => {
+    if (marken >= 4 || !Array.isArray(msg.content) || !msg.content.length) return;
+    msg.content[msg.content.length - 1].cache_control = { type: "ephemeral" };
+    marken++;
+  };
+  markiere(messages[messages.length - 1]);
   let reply = "";
   for (let round = 0; round < 5; round++) {
-    const resp = await callClaude(env, {
-      max_tokens: 4000,
-      system,
-      tools: TOOLS,
-      messages,
-    });
+    let resp;
+    try {
+      resp = await callClaude(env, { model, max_tokens: 4000, system, tools: TOOLS, messages });
+    } catch (e) {
+      // Spar-Modell nicht verfügbar? Dann einfach mit dem großen Modell weitermachen.
+      if (round === 0 && model !== gross && (e.code === "CLAUDE_MODELL" || e.code === "CLAUDE_UEBERLASTET")) {
+        console.warn("Spar-Modell nicht nutzbar, nehme", gross, e.code);
+        model = gross;
+        resp = await callClaude(env, { model, max_tokens: 4000, system, tools: TOOLS, messages });
+      } else throw e;
+    }
+    if (round === 0) console.log("Modell:", model, "Nutzung:", JSON.stringify(resp.usage || {}));
     const texts = resp.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim();
     const uses = resp.content.filter(c => c.type === "tool_use");
     if (resp.stop_reason !== "tool_use" || !uses.length) { reply = texts; break; }
@@ -442,16 +493,16 @@ async function coachChat(env, state, message, image, date, zeit) {
         content: JSON.stringify(applyTool(state, u.name, u.input || {}, date)),
       })),
     });
+    markiere(messages[messages.length - 1]);
     if (round === 4) reply = texts || "Ich habe alles eingetragen.";
   }
-  return reply || "Ich habe alles eingetragen.";
+  return { text: reply || "Ich habe alles eingetragen.", model };
 }
 
 async function weekReview(env, state, date) {
   const resp = await callClaude(env, {
     max_tokens: 4000,
-    system: systemPrompt(state, date, "–") +
-      "\n\n# Aufgabe jetzt\nSchreib ihren Wochenrückblick für die letzten 7 Tage. Nutze dafür unbedingt das Werkzeug wochenrueckblick, ohne zusätzlichen Text. Sanft, konkret, mit echten Zahlen aus den Daten. Der innere Kritiker ist die strenge Stimme in ihr – formuliere, was er vermutlich sagt, und antworte ihm freundlich und ehrlich mit Fakten.",
+    system: [...systemPrompt(state, date, "–"), { type: "text", text: "# Aufgabe jetzt\nSchreib ihren Wochenrückblick für die letzten 7 Tage. Nutze dafür unbedingt das Werkzeug wochenrueckblick, ohne zusätzlichen Text. Sanft, konkret, mit echten Zahlen aus den Daten. Der innere Kritiker ist die strenge Stimme in ihr – formuliere, was er vermutlich sagt, und antworte ihm freundlich und ehrlich mit Fakten." }],
     tools: [WEEK_TOOL],
     // kein erzwungenes Werkzeug: das verträgt sich nicht mit Claudes Denkschritten
     tool_choice: { type: "auto" },
@@ -601,6 +652,8 @@ async function handle(req, env) {
       users_gesetzt: !!env.USERS,
       anzahl_personen: Object.keys(users(env)).length,
       modell: env.MODEL || DEFAULT_MODEL,
+      sparmodus: String(env.SPARMODUS || "").trim().toLowerCase() !== "aus",
+      modell_einfach: env.MODEL_EINFACH || DEFAULT_MODEL_EINFACH,
     };
   }
 
@@ -649,10 +702,10 @@ async function handle(req, env) {
     if (!env.ANTHROPIC_API_KEY) throw new HttpError(500, "Der Coach ist noch nicht fertig eingerichtet.", "SETUP_API");
     await checkLimit(env, user, date);
     const zeit = validTime(body.zeit);
-    const reply = await coachChat(env, state, message, image, date, zeit);
+    const { text: reply, model } = await coachChat(env, state, message, image, date, zeit);
     state.chat = state.chat || [];
     state.chat.push({ role: "user", text: (image ? "📷 " : "") + (message || "Foto"), ts: `${date} ${zeit}` });
-    state.chat.push({ role: "assistant", text: reply, ts: `${date} ${zeit}` });
+    state.chat.push({ role: "assistant", text: reply, ts: `${date} ${zeit}`, modell: model });
     await saveState(env, user, state);
     return { reply, ...publicState(state, date) };
   }
