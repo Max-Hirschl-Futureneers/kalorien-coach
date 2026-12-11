@@ -11,6 +11,7 @@
 //   MODEL_EINFACH      Variable (optional), Modell für einfache Einträge, Standard: claude-haiku-5-5
 //   SPARMODUS          Variable (optional), "aus" = immer MODEL verwenden. Standard: an
 //   DAILY_LIMIT        Variable (optional), Nachrichten pro Person und Tag, Standard: 80
+//   ADMIN_PIN          Secret (optional), PIN für die Nutzungsübersicht /nutzung.html
 
 const DEFAULT_MODEL = "claude-sonnet-5-5";
 const DEFAULT_MODEL_EINFACH = "claude-haiku-5-5";
@@ -397,7 +398,41 @@ function applyTool(state, name, input, today) {
 
 // ---------------------------------------------------------------- Anthropic
 
-async function callClaude(env, body) {
+// Preise in US-Dollar pro 1 Mio. Token (Stand Dez. 2026, Anthropic-Preisliste).
+// Haiku 5.5: Preise für Anfragen bis 100.000 Token (das trifft hier immer zu).
+const PREISE = {
+  "claude-sonnet-5-5": { in: 2, out: 10, cw: 2.5, cr: 0.10 },
+  "claude-haiku-5-5": { in: 0.10, out: 0.50, cw: 0.125, cr: 0.01 },
+};
+
+// Zählt Token und Kosten einer Anfrage (pro Person, wird am Ende gespeichert)
+function neuerZaehler() {
+  return { anfragen: 0, input: 0, output: 0, cache_lesen: 0, cache_schreiben: 0, usd: 0, modelle: {} };
+}
+function zaehle(z, model, u) {
+  if (!z || !u) return;
+  const p = PREISE[model] || PREISE[DEFAULT_MODEL];
+  const i = u.input_tokens || 0, o = u.output_tokens || 0, cr = u.cache_read_input_tokens || 0, cw = u.cache_creation_input_tokens || 0;
+  z.anfragen++; z.input += i; z.output += o; z.cache_lesen += cr; z.cache_schreiben += cw;
+  z.usd += (i * p.in + o * p.out + cr * p.cr + cw * p.cw) / 1e6;
+  z.modelle[model] = (z.modelle[model] || 0) + 1;
+}
+async function zaehlerSpeichern(env, user, date, z, art) {
+  if (!z || !z.anfragen) return;
+  try {
+    const key = `nutzung:${date}:${user}`;
+    const alt = JSON.parse(await env.DB.get(key) || "null") || { nachrichten: 0, wochenrueckblicke: 0, sonnet: 0, haiku: 0, ...neuerZaehler() };
+    if (art === "woche") alt.wochenrueckblicke++; else alt.nachrichten++;
+    for (const k of ["anfragen", "input", "output", "cache_lesen", "cache_schreiben", "usd"]) alt[k] = (alt[k] || 0) + z[k];
+    for (const [m, n] of Object.entries(z.modelle)) {
+      if (m.includes("haiku")) alt.haiku = (alt.haiku || 0) + n; else alt.sonnet = (alt.sonnet || 0) + n;
+    }
+    alt.usd = Math.round(alt.usd * 1e6) / 1e6;
+    await env.DB.put(key, JSON.stringify(alt), { expirationTtl: 400 * 86400 });
+  } catch (e) { console.error("Nutzung nicht gespeichert", e); }
+}
+
+async function callClaude(env, body, zaehler) {
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -430,10 +465,12 @@ async function callClaude(env, body) {
       throw E(503, "Claude ist gerade überlastet. Bitte in ein, zwei Minuten nochmal versuchen – deine Nachricht bleibt im Feld stehen.", "CLAUDE_UEBERLASTET");
     throw E(502, "Der Coach konnte die Nachricht gerade nicht verarbeiten. Bitte nochmal versuchen.", "CLAUDE_" + res.status);
   }
-  return res.json();
+  const json = await res.json();
+  zaehle(zaehler, body.model || env.MODEL || DEFAULT_MODEL, json.usage);
+  return json;
 }
 
-async function coachChat(env, state, message, image, date, zeit) {
+async function coachChat(env, state, message, image, date, zeit, zaehler) {
   const history = (state.chat || []).slice(-HISTORY_FOR_CLAUDE)
     .filter(m => m.text)
     .map(m => ({ role: m.role === "assistant" ? "assistant" : "user", content: m.text }));
@@ -471,16 +508,16 @@ async function coachChat(env, state, message, image, date, zeit) {
   for (let round = 0; round < 5; round++) {
     let resp;
     try {
-      resp = await callClaude(env, { model, max_tokens: 4000, system, tools: TOOLS, messages });
+      resp = await callClaude(env, { model, max_tokens: 4000, system, tools: TOOLS, messages }, zaehler);
     } catch (e) {
       // Spar-Modell nicht verfügbar? Dann einfach mit dem großen Modell weitermachen.
       if (round === 0 && model !== gross && (e.code === "CLAUDE_MODELL" || e.code === "CLAUDE_UEBERLASTET")) {
         console.warn("Spar-Modell nicht nutzbar, nehme", gross, e.code);
         model = gross;
-        resp = await callClaude(env, { model, max_tokens: 4000, system, tools: TOOLS, messages });
+        resp = await callClaude(env, { model, max_tokens: 4000, system, tools: TOOLS, messages }, zaehler);
       } else throw e;
     }
-    if (round === 0) console.log("Modell:", model, "Nutzung:", JSON.stringify(resp.usage || {}));
+    if (round === 0) console.log("Person:", zaehler && zaehler.user, "Modell:", model, "Nutzung:", JSON.stringify(resp.usage || {}));
     const texts = resp.content.filter(c => c.type === "text").map(c => c.text).join("\n").trim();
     const uses = resp.content.filter(c => c.type === "tool_use");
     if (resp.stop_reason !== "tool_use" || !uses.length) { reply = texts; break; }
@@ -499,15 +536,16 @@ async function coachChat(env, state, message, image, date, zeit) {
   return { text: reply || "Ich habe alles eingetragen.", model };
 }
 
-async function weekReview(env, state, date) {
+async function weekReview(env, state, date, zaehler) {
   const resp = await callClaude(env, {
+    model: String(env.MODEL || DEFAULT_MODEL).trim(),
     max_tokens: 4000,
     system: [...systemPrompt(state, date, "–"), { type: "text", text: "# Aufgabe jetzt\nSchreib ihren Wochenrückblick für die letzten 7 Tage. Nutze dafür unbedingt das Werkzeug wochenrueckblick, ohne zusätzlichen Text. Sanft, konkret, mit echten Zahlen aus den Daten. Der innere Kritiker ist die strenge Stimme in ihr – formuliere, was er vermutlich sagt, und antworte ihm freundlich und ehrlich mit Fakten." }],
     tools: [WEEK_TOOL],
     // kein erzwungenes Werkzeug: das verträgt sich nicht mit Claudes Denkschritten
     tool_choice: { type: "auto" },
     messages: [{ role: "user", content: "Bitte meinen Wochenrückblick." }],
-  });
+  }, zaehler);
   const use = resp.content.find(c => c.type === "tool_use");
   if (!use) throw new HttpError(502, "Der Rückblick konnte gerade nicht erstellt werden. Bitte nochmal versuchen.", "WOCHE_LEER");
   return { ...use.input, erstellt: date };
@@ -600,6 +638,10 @@ const json = (data, status, headers) =>
   new Response(JSON.stringify(data), { status: status || 200, headers: { "content-type": "application/json; charset=utf-8", ...headers } });
 
 function validDate(d) { return typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : new Date().toISOString().slice(0, 10); }
+function todayIn() {
+  try { return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(new Date()); }
+  catch { return new Date().toISOString().slice(0, 10); }
+}
 function validTime(t) { return typeof t === "string" && /^\d{2}:\d{2}$/.test(t) ? t : "--:--"; }
 
 function publicState(state, date) {
@@ -654,7 +696,27 @@ async function handle(req, env) {
       modell: env.MODEL || DEFAULT_MODEL,
       sparmodus: String(env.SPARMODUS || "").trim().toLowerCase() !== "aus",
       modell_einfach: env.MODEL_EINFACH || DEFAULT_MODEL_EINFACH,
+      admin_pin_gesetzt: !!env.ADMIN_PIN,
     };
+  }
+
+  if (path === "/api/nutzung" && req.method === "POST") {
+    // Nutzungsübersicht für Max – geschützt mit ADMIN_PIN
+    if (!env.ADMIN_PIN) throw new HttpError(500, "Für die Übersicht fehlt noch das Secret ADMIN_PIN in Cloudflare.", "SETUP_ADMIN");
+    const { pin, tage } = await req.json().catch(() => ({}));
+    await new Promise(r => setTimeout(r, 300));
+    if (!timingSafeEqual(String(pin || "").trim(), String(env.ADMIN_PIN).trim())) throw new HttpError(401, "Admin-PIN stimmt nicht.", "ADMIN_PIN");
+    const n = Math.min(Math.max(Number(tage) || 31, 1), 92);
+    const heute = todayIn();
+    const personen = Object.keys(users(env));
+    const tageListe = [];
+    for (let i = 0; i < n; i++) tageListe.push(addDays(heute, -i));
+    const daten = {};
+    await Promise.all(personen.flatMap(u => tageListe.map(async d => {
+      const v = await env.DB.get(`nutzung:${d}:${u}`);
+      if (v) (daten[u] = daten[u] || {})[d] = JSON.parse(v);
+    })));
+    return { heute, tage: n, personen, daten, preise: PREISE };
   }
 
   if (path === "/api/login" && req.method === "POST") {
@@ -702,7 +764,13 @@ async function handle(req, env) {
     if (!env.ANTHROPIC_API_KEY) throw new HttpError(500, "Der Coach ist noch nicht fertig eingerichtet.", "SETUP_API");
     await checkLimit(env, user, date);
     const zeit = validTime(body.zeit);
-    const { text: reply, model } = await coachChat(env, state, message, image, date, zeit);
+    const zaehler = { ...neuerZaehler(), user };
+    let reply, model;
+    try {
+      ({ text: reply, model } = await coachChat(env, state, message, image, date, zeit, zaehler));
+    } finally {
+      await zaehlerSpeichern(env, user, date, zaehler, "chat");
+    }
     state.chat = state.chat || [];
     state.chat.push({ role: "user", text: (image ? "📷 " : "") + (message || "Foto"), ts: `${date} ${zeit}` });
     state.chat.push({ role: "assistant", text: reply, ts: `${date} ${zeit}`, modell: model });
@@ -712,7 +780,12 @@ async function handle(req, env) {
 
   if (path === "/api/woche" && req.method === "POST") {
     await checkLimit(env, user, date);
-    state.woche = await weekReview(env, state, date);
+    const zaehler = { ...neuerZaehler(), user };
+    try {
+      state.woche = await weekReview(env, state, date, zaehler);
+    } finally {
+      await zaehlerSpeichern(env, user, date, zaehler, "woche");
+    }
     await saveState(env, user, state);
     return publicState(state, date);
   }

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f6f3ee">
+  <meta name="robots" content="noindex">
+  <title>Coach – Nutzung</title>
+  <link rel="icon" type="image/png" href="icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .wrap { padding-bottom: 40px; }
+    .seg { display: flex; background: var(--line); border-radius: 12px; padding: 3px; margin-bottom: 14px; }
+    .seg button { flex: 1; border: 0; background: none; padding: 9px 4px; border-radius: 10px; font-weight: 600; color: var(--muted); cursor: pointer; }
+    .seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+    .big { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
+    .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; margin-top: 12px; }
+    .kpis div b { display: block; font-size: 17px; }
+    .kpis div span { font-size: 13px; color: var(--muted); }
+    .person-head { display: flex; justify-content: space-between; align-items: baseline; }
+    .person-head h2 { margin: 0; text-transform: capitalize; }
+    .person-head .usd { font-size: 20px; font-weight: 700; }
+    .spark { display: flex; align-items: flex-end; gap: 3px; height: 44px; margin-top: 12px; }
+    .spark i { flex: 1; background: var(--accent-soft); border-radius: 3px 3px 0 0; min-height: 2px; position: relative; }
+    .spark i.has { background: var(--accent); }
+    .spark-l { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; padding: 0; font-size: 14px; }
+    .empty { color: var(--muted); font-size: 14px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><h1>Nutzung &amp; Kosten</h1><span class="sub" id="stand"></span></div>
+
+  <form class="card" id="login">
+    <h2>Nur für Max</h2>
+    <label class="muted small" for="pin">Admin-PIN</label>
+    <input type="password" id="pin" inputmode="numeric" autocomplete="current-password" style="margin-top:6px">
+    <div class="error" id="err" hidden></div>
+    <button class="btn" type="submit" style="width:100%;margin-top:12px">Anzeigen</button>
+  </form>
+
+  <div id="out" hidden>
+    <div class="seg" id="seg">
+      <button data-t="1">Heute</button><button data-t="7" class="on">7 Tage</button><button data-t="30">30 Tage</button>
+    </div>
+    <div class="card" id="total"></div>
+    <div id="persons"></div>
+    <p class="muted small">Geschätzt aus den Token jeder Antwort nach der Anthropic-Preisliste (Sonnet 5.5 und Haiku 5.5). Die genaue Abrechnung steht in der Claude Console unter „Cost“. Gezählt wird seit dem 11.12.2026.</p>
+    <p class="center"><button class="linkbtn" id="reload">Aktualisieren</button> · <button class="linkbtn" id="logout">Abmelden</button></p>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script>
+(() => {
+  const API = ((window.COACH_CONFIG || {}).API_URL || "").replace(/\/+$/, "");
+  const $ = id => document.getElementById(id);
+  let data = null, zeitraum = 7, pin = "";
+  const store = {
+    get() { try { return sessionStorage.getItem("admin-pin") || ""; } catch { return ""; } },
+    set(v) { try { v ? sessionStorage.setItem("admin-pin", v) : sessionStorage.removeItem("admin-pin"); } catch {} },
+  };
+
+  const usd = v => {
+    const d = v > 0 && v < 0.1 ? 3 : 2;
+    return v.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d }) + " $";
+  };
+  const zahl = v => Math.round(v).toLocaleString("de-DE");
+  const proz = (a, b) => b ? Math.round(100 * a / b) + " %" : "–";
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function addDays(d, n) { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
+
+  function summe(rows) {
+    const s = { usd: 0, nachrichten: 0, wochenrueckblicke: 0, haiku: 0, sonnet: 0, input: 0, output: 0, cache_lesen: 0, cache_schreiben: 0 };
+    for (const r of rows) for (const k in s) s[k] += r[k] || 0;
+    return s;
+  }
+
+  function render() {
+    const tage = [];
+    for (let i = 0; i < zeitraum; i++) tage.push(addDays(data.heute, -i));
+    const pro = data.personen.map(u => {
+      const d = data.daten[u] || {};
+      return { u, s: summe(tage.map(t => d[t]).filter(Boolean)), d };
+    }).sort((a, b) => b.s.usd - a.s.usd);
+    const g = summe(pro.map(p => p.s));
+    const eingabe = g.input + g.cache_lesen + g.cache_schreiben;
+    const label = zeitraum === 1 ? "heute" : `letzte ${zeitraum} Tage`;
+
+    $("total").innerHTML = `
+      <div class="muted small">Alle zusammen · ${label}</div>
+      <div class="big">${usd(g.usd)}</div>
+      <div class="kpis">
+        <div><b>${zahl(g.nachrichten)}</b><span>Nachrichten</span></div>
+        <div><b>${g.nachrichten + g.wochenrueckblicke ? usd(g.usd / (g.nachrichten + g.wochenrueckblicke)) : "–"}</b><span>Ø pro Nachricht</span></div>
+        <div><b>${proz(g.haiku, g.haiku + g.sonnet)}</b><span>Anfragen mit Haiku</span></div>
+        <div><b>${proz(g.cache_lesen, eingabe)}</b><span>Eingabe aus dem Cache</span></div>
+      </div>`;
+
+    // Balken: letzte 14 Tage je Person
+    const spark = [];
+    for (let i = 13; i >= 0; i--) spark.push(addDays(data.heute, -i));
+    const maxTag = Math.max(0.0001, ...pro.flatMap(p => spark.map(t => (p.d[t] || {}).usd || 0)));
+
+    $("persons").innerHTML = pro.map(p => {
+      const s = p.s;
+      const bars = spark.map(t => {
+        const v = (p.d[t] || {}).usd || 0;
+        return `<i class="${v ? "has" : ""}" style="height:${Math.max(4, Math.round(100 * v / maxTag))}%" title="${t}: ${usd(v)}"></i>`;
+      }).join("");
+      return `<div class="card">
+        <div class="person-head"><h2>${esc(p.u)}</h2><span class="usd">${usd(s.usd)}</span></div>
+        ${s.nachrichten || s.wochenrueckblicke ? `
+        <div class="kpis">
+          <div><b>${zahl(s.nachrichten)}</b><span>Nachrichten</span></div>
+          <div><b>${s.nachrichten ? usd(s.usd / Math.max(1, s.nachrichten + s.wochenrueckblicke)) : "–"}</b><span>Ø pro Nachricht</span></div>
+          <div><b>${proz(s.haiku, s.haiku + s.sonnet)}</b><span>mit Haiku</span></div>
+          <div><b>${zahl(s.wochenrueckblicke)}</b><span>Wochenrückblicke</span></div>
+        </div>` : `<div class="empty">Keine Nutzung ${label}.</div>`}
+        <div class="spark">${bars}</div>
+        <div class="spark-l"><span>vor 14 Tagen</span><span>heute</span></div>
+      </div>`;
+    }).join("");
+    $("stand").textContent = "Stand " + new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+  }
+
+  async function laden() {
+    $("err").hidden = true;
+    let res;
+    try {
+      res = await fetch(API + "/api/nutzung", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin, tage: 31 }) });
+    } catch {
+      return fehler("Keine Verbindung. Bitte Internet prüfen und nochmal versuchen.");
+    }
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      store.set("");
+      return fehler(j.error || j.message || "Die Übersicht konnte nicht geladen werden (" + res.status + ").");
+    }
+    data = j;
+    store.set(pin);
+    $("login").hidden = true;
+    $("out").hidden = false;
+    render();
+  }
+  function fehler(t) { $("login").hidden = false; $("out").hidden = true; $("err").textContent = t; $("err").hidden = false; }
+
+  $("login").addEventListener("submit", e => { e.preventDefault(); pin = $("pin").value.trim(); if (pin) laden(); });
+  $("seg").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    zeitraum = Number(b.dataset.t);
+    for (const x of $("seg").children) x.classList.toggle("on", x === b);
+    render();
+  });
+  $("reload").onclick = () => laden();
+  $("logout").onclick = () => { store.set(""); pin = ""; $("pin").value = ""; $("out").hidden = true; $("login").hidden = false; };
+
+  pin = store.get();
+  if (pin) laden(); else $("pin").focus();
+})();
+</script>
+</body>
+</html>

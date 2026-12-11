@@ -91,6 +91,10 @@ Die Adresse unter *Overview → Domains* öffnen (z. B. `https://kalorien-coach.
 - **Sparmodus (Standard: an):** Einfache Einträge ohne Foto und ohne Frage („2 Brötchen mit Ei“, „77,1 und 22,3“) beantwortet `MODEL_EINFACH` (Haiku). Fotos, Fragen, Gefühle, Korrekturen, Gesundheit, Zyklus, Wochenrückblick und die ersten Nachrichten bleiben bei `MODEL` (Sonnet). Ist Haiku nicht erreichbar, springt automatisch Sonnet ein.
 - **Ausschalten:** Variable `SPARMODUS` = `aus` → immer Sonnet. Die Prüfseite `/api/health` zeigt, ob der Sparmodus an ist.
 
+### Nutzung pro Person
+
+Unter `/nutzung.html` siehst du Kosten, Nachrichten, Haiku-Anteil und Cache-Anteil pro Person (heute, 7 Tage, 30 Tage, Balken für die letzten 14 Tage). Geschützt mit dem Secret `ADMIN_PIN` (in Cloudflare unter Runtime-Secrets anlegen). Die Kosten sind aus den Token geschätzt (Preise in `PREISE` in `worker/worker.js`); maßgeblich ist die Cost-Seite der Claude Console. Die Zahlen liegen in KV unter `nutzung:<datum>:<person>` und verfallen nach gut einem Jahr.
+
 ## Daten
 
 - Unter *Profil → Meine Daten herunterladen* bekommt jede ihre Daten als JSON-Datei.
@@ -111,6 +115,7 @@ Die App zeigt Fehler als verständliche Meldung mit einem kleinen **Fehlercode**
 | `CLAUDE_WORKSPACE` | Schlüssel mit „Scope: Organization“ braucht eine Workspace-ID | Secret `ANTHROPIC_WORKSPACE_ID` setzen (ID aus der Claude Console unter *Workspaces*) oder einen Schlüssel mit Workspace-Scope anlegen |
 | `CLAUDE_400` | Claude hat die Anfrage abgelehnt | Der Text nach dem Code nennt den genauen Grund |
 | `SETUP_TOKEN`, `SETUP_API` | Secret fehlt | Unter *Runtime variables and secrets* eintragen |
+| `SETUP_ADMIN` | Secret `ADMIN_PIN` fehlt | In Cloudflare als Runtime-Secret anlegen |
 | `HTTP429` | Tageslimit pro Person erreicht | `DAILY_LIMIT` erhöhen oder bis morgen warten |
 | `SERVER` | Unerwarteter Fehler | Cloudflare → Worker → *Observability/Logs* ansehen |
 
