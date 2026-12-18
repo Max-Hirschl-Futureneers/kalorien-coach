@@ -115,6 +115,8 @@ Die App zeigt Fehler als verständliche Meldung mit einem kleinen **Fehlercode**
 | `CLAUDE_WORKSPACE` | Schlüssel mit „Scope: Organization“ braucht eine Workspace-ID | Secret `ANTHROPIC_WORKSPACE_ID` setzen (ID aus der Claude Console unter *Workspaces*) oder einen Schlüssel mit Workspace-Scope anlegen |
 | `CLAUDE_400` | Claude hat die Anfrage abgelehnt | Der Text nach dem Code nennt den genauen Grund |
 | `SETUP_TOKEN`, `SETUP_API` | Secret fehlt | Unter *Runtime variables and secrets* eintragen |
+| `SETUP_AI` | Workers-AI-Binding fehlt | `"ai": { "binding": "AI" }` in `wrangler.jsonc` |
+| `SPRACHE_FEHLER` | Whisper gerade nicht erreichbar | wird automatisch wiederholt |
 | `SETUP_ADMIN` | Secret `ADMIN_PIN` fehlt | In Cloudflare als Runtime-Secret anlegen |
 | `HTTP429` | Tageslimit pro Person erreicht | `DAILY_LIMIT` erhöhen oder bis morgen warten |
 | `SERVER` | Unerwarteter Fehler | Cloudflare → Worker → *Observability/Logs* ansehen |
@@ -123,4 +125,16 @@ Schnellcheck der Einrichtung: `https://kalorien-coach.max-hirschl.workers.dev/ap
 
 ## Spracheingabe
 
-Im Chat gibt es ein 🎤-Symbol. Es nutzt die Spracherkennung des Browsers (Safari, Chrome): antippen, sprechen – nach ca. 2,5 Sekunden Pause stoppt die Aufnahme von selbst (oder ■ tippen). Der Text landet im Eingabefeld und kann vor dem Senden korrigiert werden. Beim ersten Mal fragt das Handy nach dem Mikrofon – bitte erlauben (iPhone: Einstellungen → Apps → Safari → Mikrofon → Erlauben, dann fragt es nicht jedes Mal). Klappt es nicht (z. B. wenn die App vom Home-Bildschirm geöffnet wird), geht immer das Mikrofon auf der Handy-Tastatur.
+Die App nimmt selbst auf (`public/stimme.js`) und lässt den Text auf dem Server mit **Whisper** (Cloudflare Workers AI, `@cf/openai/whisper-large-v3-turbo`) erkennen. Die Spracherkennung des Browsers wird nicht mehr genutzt – die brach auf dem iPhone bei Pausen ab und ging vom Home-Bildschirm aus oft gar nicht.
+
+- 🎤 antippen und frei sprechen, auch mit langen Denkpausen. Aufgenommen wird, bis man auf ✓ tippt (max. 15 Min.). ✕ verwirft die Aufnahme.
+- Die Aufnahme wird an Sprechpausen in Stücke von ca. 8–30 s geschnitten. Jedes Stück wird sofort umgeschrieben, der Text erscheint also schon beim Sprechen.
+- Jedes Stück liegt im Handy (IndexedDB), bis der Text da ist. Bei Netz- oder Serverproblemen wird automatisch wiederholt, auch nach dem Neuladen der App.
+- Reine Stille wird nicht verschickt; typische Whisper-Fehltexte („Untertitel im Auftrag …“) werden herausgefiltert.
+- Kosten: ca. 0,0005 $ pro Minute, das kostenlose Tageskontingent von Workers AI reicht locker. Die Minuten stehen in der Nutzungsübersicht.
+- Einrichtung: nur das Binding `"ai": { "binding": "AI" }` in `wrangler.jsonc` (ist drin). Die Prüfseite zeigt `spracherkennung_bereit`.
+- Gibt es kein Mikrofon-Recht im Browser, fällt die App auf die alte Browser-Spracherkennung bzw. das Tastatur-Mikrofon zurück.
+
+## Neue Version ausliefern
+
+Vor jedem Push `node tools/version.mjs` ausführen. Das zählt die Version in `public/version.json`, `app.js` und `index.html` hoch. Geöffnete Apps (auch vom Home-Bildschirm oder Lesezeichen) prüfen beim Öffnen und Zurückkehren `version.json` und laden sich dann selbst neu. Der Entwurf im Textfeld wird vorher gespeichert und bleibt erhalten.

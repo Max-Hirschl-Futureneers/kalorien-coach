@@ -96,7 +96,7 @@
   function addDays(d, n) { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); }
 
   function summe(rows) {
-    const s = { usd: 0, nachrichten: 0, wochenrueckblicke: 0, haiku: 0, sonnet: 0, input: 0, output: 0, cache_lesen: 0, cache_schreiben: 0 };
+    const s = { usd: 0, nachrichten: 0, wochenrueckblicke: 0, haiku: 0, sonnet: 0, input: 0, output: 0, cache_lesen: 0, cache_schreiben: 0, sprache_sek: 0 };
     for (const r of rows) for (const k in s) s[k] += r[k] || 0;
     return s;
   }
@@ -216,12 +216,13 @@
       }).join("");
       return `<div class="card">
         <div class="person-head"><h2>${esc(p.u)}</h2><span class="usd">${usd(s.usd)}</span></div>
-        ${s.nachrichten || s.wochenrueckblicke ? `
+        ${s.nachrichten || s.wochenrueckblicke || s.sprache_sek ? `
         <div class="kpis">
           <div><b>${zahl(s.nachrichten)}</b><span>Nachrichten</span></div>
           <div><b>${s.nachrichten ? usd(s.usd / Math.max(1, s.nachrichten + s.wochenrueckblicke)) : "–"}</b><span>Ø pro Nachricht</span></div>
           <div><b>${proz(s.haiku, s.haiku + s.sonnet)}</b><span>mit Haiku</span></div>
           <div><b>${zahl(s.wochenrueckblicke)}</b><span>Wochenrückblicke</span></div>
+          <div><b>${s.sprache_sek ? (s.sprache_sek < 60 ? zahl(s.sprache_sek) + " s" : zahl(s.sprache_sek / 60) + " Min." ) : "–"}</b><span>Spracheingabe</span></div>
         </div>` : `<div class="empty">Keine Nutzung ${label}.</div>`}
         <div class="spark">${bars}</div>
         <div class="spark-l"><span>vor 14 Tagen</span><span>heute</span></div>

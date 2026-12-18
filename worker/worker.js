@@ -12,6 +12,8 @@
 //   SPARMODUS          Variable (optional), "aus" = immer MODEL verwenden. Standard: an
 //   DAILY_LIMIT        Variable (optional), Nachrichten pro Person und Tag, Standard: 80
 //   ADMIN_PIN          Secret (optional), PIN für die Nutzungsübersicht /nutzung.html
+//   AI                 Workers-AI-Binding (wrangler.jsonc), für die Spracheingabe (Whisper)
+//   SPRACHE_LIMIT      Variable (optional), Sprach-Stücke pro Person und Tag, Standard: 400
 
 const DEFAULT_MODEL = "claude-sonnet-5-5";
 const DEFAULT_MODEL_EINFACH = "claude-haiku-5-5";
@@ -552,6 +554,69 @@ async function weekReview(env, state, date, zaehler) {
   return { ...use.input, erstellt: date };
 }
 
+// ---------------------------------------------------------------- Spracheingabe (Whisper)
+
+const STT_MODEL = "@cf/openai/whisper-large-v3-turbo";
+const STT_USD_PRO_MIN = 0.00051;
+const STT_PROMPT = "Ernährungstagebuch auf Deutsch. Frühstück, Mittagessen, Abendessen, Snack. Mengen in Gramm, Milliliter, Esslöffel, Teelöffel, Stück. " +
+  "Seidentofu, Tofu, Tempeh, Seitan, Haferflocken, Granola, Magerquark, Sojajoghurt, Hafermilch, Proteinshake, Eiweißpulver, Linsen, Kichererbsen. " +
+  "Sport: Klettern, Bouldern, Yoga, Joggen, Radfahren, Langlaufen, Skifahren. Gewicht 64,5 Kilo, Körperfett 28 Prozent.";
+// Typische Whisper-Halluzinationen bei Stille oder Rauschen
+const STT_MUELL = [
+  /untertitel(ung)? (im auftrag|von|der amara|des zdf|für)[^.]*\.?/gi,
+  /vielen dank (fürs|für's|für das) zu(schauen|sehen|hören)[.!]?/gi,
+  /(copyright|©)[^.]*(wdr|zdf|ard|swr|br)[^.]*\.?/gi,
+  /bis zum nächsten mal[.!]?$/gi,
+  /\[?musik\]?/gi,
+];
+
+function base64(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function transkribieren(env, user, date, req) {
+  if (!env.AI) throw new HttpError(500, "Die Spracherkennung ist noch nicht eingerichtet. Bitte Max Bescheid geben.", "SETUP_AI");
+  const buf = new Uint8Array(await req.arrayBuffer());
+  if (buf.length < 1000) throw new HttpError(400, "Die Aufnahme war leer.", "LEER");
+  if (buf.length > 4_000_000) throw new HttpError(413, "Das Aufnahme-Stück ist zu groß.", "ZU_GROSS");
+  // Tageslimit für Sprach-Stücke (schützt vor Endlosschleifen)
+  const key = `sprache:${date}:${user}`;
+  const n = Number(await env.DB.get(key) || 0);
+  if (n >= Number(env.SPRACHE_LIMIT || 400)) throw new HttpError(429, "Für heute ist das Limit für Spracheingaben erreicht. Bitte tipp den Rest ein.", "SPRACHE_LIMIT");
+  await env.DB.put(key, String(n + 1), { expirationTtl: 3 * 86400 });
+
+  let res;
+  try {
+    res = await env.AI.run(STT_MODEL, {
+      audio: base64(buf),
+      language: "de",
+      vad_filter: true,
+      initial_prompt: STT_PROMPT,
+      condition_on_previous_text: false,
+    });
+  } catch (e) {
+    console.error("Whisper-Fehler", e && e.message);
+    throw new HttpError(503, "Die Spracherkennung ist gerade nicht erreichbar. Deine Aufnahme ist gespeichert und wird gleich nochmal versucht.", "SPRACHE_FEHLER");
+  }
+  let text = String((res && res.text) || "").replace(/\s+/g, " ").trim();
+  for (const re of STT_MUELL) text = text.replace(re, "").trim();
+  if (/^[.,!?…\s-]*$/.test(text)) text = "";
+
+  // Nutzung mitzählen (Sekunden Sprache, Kosten)
+  const sek = Math.max(0, (buf.length - 44) / 32000);
+  try {
+    const k = `nutzung:${date}:${user}`;
+    const alt = JSON.parse(await env.DB.get(k) || "null") || { nachrichten: 0, wochenrueckblicke: 0, sonnet: 0, haiku: 0, ...neuerZaehler() };
+    alt.sprache_sek = Math.round((alt.sprache_sek || 0) + sek);
+    alt.sprache_stuecke = (alt.sprache_stuecke || 0) + 1;
+    alt.usd = Math.round(((alt.usd || 0) + sek / 60 * STT_USD_PRO_MIN) * 1e6) / 1e6;
+    await env.DB.put(k, JSON.stringify(alt), { expirationTtl: 400 * 86400 });
+  } catch {}
+  return { text, sek: Math.round(sek * 10) / 10 };
+}
+
 // ---------------------------------------------------------------- Login / Token
 
 async function hmac(secret, data) {
@@ -698,6 +763,7 @@ async function handle(req, env) {
       sparmodus: String(env.SPARMODUS || "").trim().toLowerCase() !== "aus",
       modell_einfach: env.MODEL_EINFACH || DEFAULT_MODEL_EINFACH,
       admin_pin_gesetzt: !!env.ADMIN_PIN,
+      spracherkennung_bereit: !!env.AI,
     };
   }
 
@@ -767,6 +833,8 @@ async function handle(req, env) {
   const state = await loadState(env, user);
 
   if (path === "/api/state" && req.method === "GET") return publicState(state, date);
+
+  if (path === "/api/transkription" && req.method === "POST") return transkribieren(env, user, date, req);
 
   if (path === "/api/profile" && req.method === "PUT") {
     const body = await req.json();

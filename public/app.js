@@ -9,12 +9,16 @@
     del(k) { try { localStorage.removeItem(k); } catch {} },
   };
 
+  const APP_VERSION = "2026-12-18.1";   // bei jeder neuen Version mit tools/version.mjs hochzählen
+
   let token = store.get("kc_token");
   let S = null;              // Zustand vom Server
   let tab = "coach";
   let busy = false;
   let pendingImg = null;     // {type, data, url}
-  let draft = "";
+  let draft = store.get("kc_draft") || "";   // Entwurf bleibt auch nach Neuladen erhalten
+  let draftTimer = null;
+  function saveDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(() => draft ? store.set("kc_draft", draft) : store.del("kc_draft"), 250); }
   let pendingUser = null;    // optimistische Nachricht
   let errorMsg = "";
   let chatErr = null;        // {title, text, retry, code}
@@ -193,7 +197,38 @@
       try { S = await api("/api/state"); } catch (e) { if (e.status !== 401) errorMsg = explain(e).text; }
     }
     render();
+    if (token && window.KCStimme) {
+      // Sprachaufnahme, die vor dem Neuladen noch nicht fertig umgeschrieben war, nachreichen
+      const n = await KCStimme.recover(voiceOpts());
+      if (n) toast("Deine letzte Sprachaufnahme wird noch eingefügt …");
+    }
   }
+
+  // ------------------------------------------------------------ Immer die neueste Version
+  // Vom Home-Bildschirm oder Lesezeichen geöffnet, behält das Handy die alte Seite oft im Speicher.
+  // Beim Öffnen und beim Zurückkehren in die App prüfen wir deshalb, ob es eine neue Version gibt,
+  // und laden dann neu. Der Entwurf im Textfeld ist gespeichert und bleibt erhalten.
+  let versionCheckAt = 0;
+  async function checkVersion() {
+    if (Date.now() - versionCheckAt < 20000) return;
+    versionCheckAt = Date.now();
+    try {
+      const r = await fetch("version.json?t=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) return;
+      const { version } = await r.json();
+      if (version && version !== APP_VERSION) {
+        if (window.KCStimme && (KCStimme.state === "recording" || KCStimme.pending)) return; // nicht mitten in der Aufnahme
+        if (busy) return;
+        store.set("kc_draft", draft || "");
+        location.reload();
+      }
+    } catch {}
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") checkVersion(); });
+  window.addEventListener("pageshow", e => { if (e.persisted) { versionCheckAt = 0; checkVersion(); } });
+  window.addEventListener("focus", () => checkVersion());
+  setInterval(checkVersion, 15 * 60 * 1000);
+  setTimeout(checkVersion, 1500);
 
   function render() {
     if (!token) return renderLogin();
@@ -394,7 +429,7 @@
     root.innerHTML = `<div class="wrap">${content}</div>
       ${tab === "coach" ? composerHtml() : ""}
       <nav class="tabs"><div class="inner">${tabs.map(([k, ic, t]) => `<button data-tab="${k}" class="${tab === k ? "on" : ""}"><span class="ic">${ic}</span>${t}</button>`).join("")}</div></nav>`;
-    root.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { stopVoice(); tab = b.dataset.tab; errorMsg = ""; renderMain(); if (tab === "coach") scrollDown(); });
+    root.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { stopVoice(); voiceFinish(); tab = b.dataset.tab; errorMsg = ""; renderMain(); if (tab === "coach") scrollDown(); });
     if (tab === "coach") bindCoach();
     if (tab === "uebersicht") bindDashboard();
     if (tab === "protokoll") bindProtokoll();
@@ -423,16 +458,31 @@
 
   function composerHtml() {
     const quick = !(S.chat || []).length ? `<div class="quick">${["Mein Gewicht heute: ", "Frühstück um 8 Uhr: ", "Wie viel ist heute noch übrig?"].map(q => `<button data-q="${esc(q)}">${esc(q.replace(/: $/, ""))}</button>`).join("")}</div>` : "";
-    return `<div class="composer" id="composer"><div class="inner">${quick}
-      <div class="box ${listening ? "listening" : ""}">
-        ${pendingImg ? `<div class="preview"><img src="${pendingImg.url}" alt="Foto"><span>Foto angehängt</span><button class="link" id="rmimg">entfernen</button></div>` : ""}
-        <textarea id="msg" rows="1" placeholder="${listening ? "Ich höre zu …" : "Was hast du gegessen?"}" aria-label="Nachricht an den Coach">${esc(draft)}</textarea>
-        <div class="tools">
+    const recording = recActive();
+    const pend = voicePending();
+    const status = recording ? "" : (voiceErr && pend)
+      ? `<div class="vstatus warn">🎤 ${pend === 1 ? "Ein Stück" : pend + " Stücke"} deiner Aufnahme ${pend === 1 ? "ist" : "sind"} noch nicht umgeschrieben – wird automatisch nachgereicht. <button class="link" id="vretry">Jetzt versuchen</button></div>`
+      : pend ? `<div class="vstatus"><span class="spin"></span> Text wird eingefügt …</div>` : "";
+    const tools = recording
+      ? `<div class="tools rec">
+          <button class="tbtn" id="vcancel" type="button" aria-label="Aufnahme verwerfen" title="Verwerfen">✕</button>
+          <div class="recinfo"><span class="dot"></span><span id="rectime">${fmtSec(KCStimme.seconds)}</span>
+            <span class="lvl" id="lvl">${"<i></i>".repeat(7)}</span>
+            <span class="rechint">${pend ? "schreibe mit …" : "Pausen sind ok"}</span></div>
+          <button class="send" id="vdone" type="button" aria-label="Aufnahme fertig">✓</button>
+        </div>`
+      : `<div class="tools">
           <label class="tbtn" title="Foto" aria-label="Foto hinzufügen">📷<input type="file" accept="image/*" id="img" hidden></label>
           <button class="tbtn mic ${listening ? "on" : ""}" id="mic" type="button" aria-label="${listening ? "Aufnahme stoppen" : "Spracheingabe"}" title="Spracheingabe">${listening ? "■" : "🎤"}</button>
           <div class="grow"></div>
-          <button class="send" id="send" aria-label="Senden" ${busy ? "disabled" : ""}>➤</button>
-        </div>
+          <button class="send" id="send" aria-label="Senden" ${busy || (pend && !voiceErr) ? "disabled" : ""}>➤</button>
+        </div>`;
+    return `<div class="composer" id="composer"><div class="inner">${quick}
+      <div class="box ${listening || recording ? "listening" : ""}">
+        ${pendingImg ? `<div class="preview"><img src="${pendingImg.url}" alt="Foto"><span>Foto angehängt</span><button class="link" id="rmimg">entfernen</button></div>` : ""}
+        ${status}
+        <textarea id="msg" rows="1" placeholder="${recording || listening ? "Sprich einfach – der Text erscheint hier …" : "Was hast du gegessen?"}" aria-label="Nachricht an den Coach">${esc(draft)}</textarea>
+        ${tools}
       </div></div></div>`;
   }
 
@@ -444,7 +494,7 @@
   }
   window.addEventListener("resize", () => { const t = document.getElementById("msg"); if (t) t.dispatchEvent(new Event("input")); });
 
-  function bindCoach() {
+  function bindCoach(soft) {
     const ta = root.querySelector("#msg");
     const grow = () => {
       const max = Math.round(window.innerHeight * 0.45);
@@ -454,25 +504,123 @@
       ta.scrollTop = ta.scrollHeight;   // beim Diktieren immer das Ende zeigen
       syncComposer();
     };
-    ta.oninput = () => { draft = ta.value; grow(); };
+    ta.oninput = () => { draft = ta.value; saveDraft(); grow(); };
     grow();
     root.querySelectorAll("[data-q]").forEach(b => b.onclick = () => {
       const q = b.dataset.q;
-      if (q.endsWith(": ")) { draft = q; ta.value = q; ta.focus(); grow(); } else { draft = q; send(); }
+      if (q.endsWith(": ")) { draft = q; saveDraft(); ta.value = q; ta.focus(); grow(); } else { draft = q; send(); }
     });
-    root.querySelector("#send").onclick = send;
+    const sb = root.querySelector("#send"); if (sb) sb.onclick = send;
     const rs = root.querySelector("#retrysend"); if (rs) rs.onclick = () => { chatErr = null; send(); };
     bindVoice(ta, grow);
+    bindRec(ta, grow);
     ta.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && window.matchMedia("(pointer:fine)").matches) { e.preventDefault(); send(); } };
     const img = root.querySelector("#img");
-    img.onchange = async () => {
+    if (img) img.onchange = async () => {
       const f = img.files && img.files[0];
       if (!f) return;
       try { pendingImg = await shrink(f); } catch { showDialog({ title: "Foto konnte nicht gelesen werden", text: "Versuch es mit einem anderen Foto oder mach ein neues. Bilder im HEIC-Format aus manchen Apps gehen nicht immer – ein Screenshot davon funktioniert." }); }
       renderMain(); scrollDown();
     };
     const rm = root.querySelector("#rmimg"); if (rm) rm.onclick = () => { pendingImg = null; renderMain(); };
-    scrollDown();
+    if (!soft) scrollDown();
+  }
+
+  // ------------------------------------------------------------ Spracheingabe (neu)
+  // Die App nimmt selbst auf, schneidet an Sprechpausen und lässt jedes Stück auf dem Server
+  // mit Whisper umschreiben (stimme.js). Pausen zum Nachdenken sind kein Problem: Es wird
+  // aufgenommen, bis man auf ✓ tippt. Jedes Stück bleibt im Handy gespeichert, bis der Text da ist.
+  let voiceErr = null, recTick = null, recBase = null, recSid = null;
+  const recActive = () => !!(window.KCStimme && KCStimme.state === "recording");
+  const voicePending = () => (window.KCStimme ? KCStimme.pending : 0);
+  const fmtSec = s => { s = Math.floor(s || 0); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
+  const joinText = (a, b) => !a ? b : (/\s$/.test(a) ? a + b : a + " " + b);
+
+  function voiceOpts() {
+    return {
+      api: API,
+      getToken: () => token,
+      onText: (text, item) => {
+        if (KCStimme.isCancelled(item.sid)) return;
+        draft = joinText(draft, text);
+        store.set("kc_draft", draft);
+        voiceErr = null;
+        const ta = root.querySelector("#msg");
+        if (ta) { ta.value = draft; ta.dispatchEvent(new Event("input")); }
+      },
+      onLevel: (lv, speaking) => {
+        const el = document.getElementById("lvl");
+        if (!el) return;
+        const bars = el.children;
+        for (let i = 0; i < bars.length; i++) {
+          const k = 0.35 + 0.65 * Math.abs(Math.sin((Date.now() / 140) + i * 1.7));
+          bars[i].style.height = Math.max(3, Math.round(4 + lv * 18 * k)) + "px";
+        }
+        el.classList.toggle("speak", !!speaking);
+      },
+      onState: () => refreshComposer(),
+      onError: (e, left) => {
+        const c = e && e.code;
+        if (c === "HINTERGRUND") return toast("Aufnahme beendet, weil die App in den Hintergrund ging – der Text wird eingefügt.");
+        if (c === "UNTERBROCHEN") return toast("Das Mikrofon wurde unterbrochen (z. B. durch einen Anruf). Bis dahin ist alles gespeichert.");
+        if (c === "MAX") return toast(e.message);
+        if (e && e.status === 401) return;
+        if (c === "SETUP_AI") { voiceErr = e; refreshComposer(); return showDialog({ title: "Spracherkennung noch nicht eingerichtet", text: "Bitte Max Bescheid geben. Bis dahin klappt das Mikrofon auf deiner Handy-Tastatur.", code: c }); }
+        voiceErr = e || {}; refreshComposer();
+      },
+    };
+  }
+
+  // Composer neu zeichnen, ohne den Rest der Seite anzufassen
+  function refreshComposer() {
+    if (tab !== "coach" || !S || !token) return;
+    const old = document.getElementById("composer");
+    if (!old) return;
+    const focused = document.activeElement && document.activeElement.id === "msg";
+    const t = document.createElement("div");
+    t.innerHTML = composerHtml();
+    old.replaceWith(t.firstElementChild);
+    bindCoach(true);
+    if (focused) { const ta = root.querySelector("#msg"); if (ta) { ta.focus(); const n = ta.value.length; try { ta.setSelectionRange(n, n); } catch {} } }
+  }
+
+  function voiceHelpNew() {
+    return showDialog({ title: "So klappt die Spracheingabe",
+      text: "Tipp auf 🎤 und erzähl ganz normal, was du gegessen hast – auch länger und mit Pausen zum Nachdenken. Der Text erscheint nach und nach im Feld. Wenn du fertig bist, tipp auf ✓, lies kurz drüber und schick es mit ➤ ab. Mit ✕ verwirfst du die Aufnahme.",
+      buttons: [{ label: "Los geht's", value: true, primary: true }] });
+  }
+
+  async function voiceStart(ta) {
+    if (recActive()) return;
+    if (!store.get("kc_voice_help2")) { store.set("kc_voice_help2", "1"); await voiceHelpNew(); }
+    voiceErr = null;
+    recBase = draft;
+    try {
+      await KCStimme.start(voiceOpts());
+      toast("Ich höre zu … sprich einfach los.");
+    } catch (e) {
+      if (e.code === "NICHT_ERLAUBT") return showDialog({ title: "Mikrofon nicht erlaubt", text: "Bitte erlaub den Zugriff aufs Mikrofon. iPhone: Einstellungen → Apps → Safari → Mikrofon → „Fragen“ oder „Erlauben“, dann die Seite neu öffnen. Bis dahin klappt das Mikrofon auf deiner Handy-Tastatur." });
+      if (e.code === "KEIN_MIKROFON") return showDialog({ title: "Kein Mikrofon verfügbar", text: "Vielleicht nutzt gerade eine andere App das Mikrofon (z. B. ein Anruf). Versuch es gleich nochmal." });
+      return showDialog({ title: "Spracheingabe nicht möglich", text: "Dein Browser kann hier nicht aufnehmen. Nutz das Mikrofon 🎤 auf deiner Handy-Tastatur." });
+    }
+  }
+  function voiceFinish() { if (recActive()) KCStimme.finish(); }
+
+  function bindRec(ta) {
+    clearInterval(recTick);
+    if (recActive()) recTick = setInterval(() => { const el = document.getElementById("rectime"); if (el) el.textContent = fmtSec(KCStimme.seconds); }, 300);
+    const done = root.querySelector("#vdone");
+    if (done) done.onclick = () => { KCStimme.finish(); if (voicePending()) toast("Fertig – der Rest wird noch eingefügt, dann mit ➤ senden."); else toast("Fertig – kurz prüfen und mit ➤ senden."); };
+    const cancel = root.querySelector("#vcancel");
+    if (cancel) cancel.onclick = async () => {
+      await KCStimme.cancel();
+      if (recBase != null) { draft = recBase; store.set("kc_draft", draft); }
+      recBase = null;
+      refreshComposer();
+      toast("Aufnahme verworfen.");
+    };
+    const vr = root.querySelector("#vretry");
+    if (vr) vr.onclick = () => { voiceErr = null; refreshComposer(); KCStimme.retry(); };
   }
 
   // Spracheingabe über die Web Speech API (Safari/Chrome). Sonst Hinweis auf das Tastatur-Mikrofon.
@@ -509,6 +657,7 @@
     if (!mic) return;
     mic.onclick = async () => {
       if (listening) return stopVoice();
+      if (window.KCStimme && KCStimme.supported()) return voiceStart(ta, grow);
       if (!SR) {
         await showDialog({ title: "Spracheingabe", text: (navigator.standalone ? "Wenn die App vom Home-Bildschirm geöffnet ist, erlaubt das iPhone die Spracheingabe hier nicht. " : "Dein Browser unterstützt die Spracheingabe hier nicht direkt. ") + "Tipp einfach ins Textfeld und dann auf das Mikrofon 🎤 deiner Handy-Tastatur – das funktioniert immer." });
         return ta.focus();
@@ -580,17 +729,19 @@
     if (busy) return;
     const text = draft.trim();
     if (!text && !pendingImg) return;
+    if (recActive()) { KCStimme.finish(); return toast("Aufnahme beendet – warte kurz, bis der Text da ist, dann nochmal ➤."); }
+    if (voicePending() && !voiceErr) return toast("Einen Moment – der Text aus deiner Aufnahme wird noch eingefügt.");
     if (navigator.onLine === false) { showDialog({ title: "Du bist offline", text: "Ohne Internet kann der Coach nicht rechnen. Deine Nachricht bleibt im Feld stehen – schick sie, sobald du wieder online bist." }); return; }
     stopVoice();
     busy = true; chatErr = null;
     pendingUser = (pendingImg ? "📷 " : "") + (text || "Foto");
     const img = pendingImg;
-    draft = ""; pendingImg = null;
+    draft = ""; pendingImg = null; store.del("kc_draft");
     renderMain(); scrollDown();
     try {
       S = await api("/api/chat", "POST", { message: text, image: img ? { type: img.type, data: img.data } : null, zeit: nowTime() });
     } catch (e) {
-      draft = text; pendingImg = img;
+      draft = text; pendingImg = img; store.set("kc_draft", draft);
       if (e.status !== 401) chatErr = { ...explain(e), code: e.code };
     }
     busy = false; pendingUser = null;

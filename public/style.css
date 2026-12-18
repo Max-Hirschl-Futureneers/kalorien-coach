@@ -162,3 +162,16 @@ input.invalid, textarea.invalid, select.invalid { border-color: #c0675a; backgro
 /* Spracheingabe */
 .composer .tbtn.mic.on { background: #c0675a; color: #fff; border-color: #c0675a; animation: pulse 1.2s ease-in-out infinite; font-size: 14px; }
 @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(192,103,90,.45); } 50% { box-shadow: 0 0 0 8px rgba(192,103,90,0); } }
+
+/* Spracheingabe (Aufnahme) */
+.composer .tools.rec { gap: 10px; }
+.composer .recinfo { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 14px; font-weight: 600; color: #c0675a; }
+.composer .recinfo .dot { width: 10px; height: 10px; border-radius: 50%; background: #c0675a; animation: pulse 1.2s ease-in-out infinite; flex: none; }
+.composer .recinfo .rechint { font-weight: 500; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer .lvl { display: inline-flex; align-items: center; gap: 2px; height: 22px; flex: none; }
+.composer .lvl i { display: block; width: 3px; height: 3px; border-radius: 2px; background: #d9b3ac; transition: height .08s linear; }
+.composer .lvl.speak i { background: #c0675a; }
+.composer .vstatus { font-size: 13px; color: var(--muted); margin: 0 0 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.composer .vstatus.warn { color: #9a5a2e; }
+.composer .vstatus .spin { width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
