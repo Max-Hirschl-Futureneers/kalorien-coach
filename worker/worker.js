@@ -587,13 +587,17 @@ async function transkribieren(env, user, date, req) {
   if (n >= Number(env.SPRACHE_LIMIT || 400)) throw new HttpError(429, "Für heute ist das Limit für Spracheingaben erreicht. Bitte tipp den Rest ein.", "SPRACHE_LIMIT");
   await env.DB.put(key, String(n + 1), { expirationTtl: 3 * 86400 });
 
+  // Bisher erkannter Text derselben Aufnahme: hilft bei kurzen Stücken (Satzzusammenhang, Schreibweisen)
+  let kontext = "";
+  try { kontext = decodeURIComponent(req.headers.get("x-kontext") || "").replace(/\s+/g, " ").trim().slice(-300); } catch {}
+
   let res;
   try {
     res = await env.AI.run(STT_MODEL, {
       audio: base64(buf),
       language: "de",
       vad_filter: true,
-      initial_prompt: STT_PROMPT,
+      initial_prompt: kontext ? `${STT_PROMPT} ${kontext}` : STT_PROMPT,
       condition_on_previous_text: false,
     });
   } catch (e) {

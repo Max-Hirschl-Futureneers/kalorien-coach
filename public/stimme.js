@@ -1,7 +1,7 @@
 /* Kalorien-Coach – Spracheingabe
  *
  * Nimmt selbst auf (Mikrofon → 16 kHz Mono), schneidet die Aufnahme an Sprechpausen in Stücke
- * (ca. 8–30 s) und lässt jedes Stück auf dem Server mit Whisper umschreiben. Dadurch:
+ * (ca. 2–15 s, geschnitten an Atem- und Satzpausen) und lässt jedes Stück auf dem Server mit Whisper umschreiben. Dadurch:
  *  - keine Abbrüche bei Denkpausen: aufgenommen wird, bis man auf „Fertig“ tippt (max. 15 Min.)
  *  - Text erscheint schon während des Sprechens, Stück für Stück
  *  - nichts geht verloren: jedes Stück liegt bis zur erfolgreichen Umschrift im Handy-Speicher
@@ -78,6 +78,7 @@
 
   // ------------------------------------------------------------ Zustand
   const K = {
+    kontext: {},       // sid -> zuletzt erkannter Text (für Whisper als Kontext)
     state: "idle",
     pending: 0,
     sid: null,
@@ -131,7 +132,8 @@
 
     // An Pausen schneiden, damit kein Wort zerteilt wird
     const segSec = K.len / RATE;
-    if ((segSec >= 8 && K.silenceRun >= 0.8) || (segSec >= 25 && K.silenceRun >= 0.3) || segSec >= 30) cut();
+    // Kurze Stücke = Text erscheint fast live. Geschnitten wird an Atem- und Satzpausen.
+    if ((segSec >= 2.5 && K.silenceRun >= 0.45) || (segSec >= 7 && K.silenceRun >= 0.25) || segSec >= 15) cut();
     if (K.total >= MAX_TOTAL_SEC) { emit("onError", { code: "MAX", message: "Die Aufnahme war 15 Minuten lang und wurde automatisch beendet." }); finish(); }
   }
 
@@ -169,7 +171,7 @@
           K.queue.shift();
           await db.del(item.id);
           setPending(K.queue.length);
-          if (text) emit("onText", text, item);
+          if (text) { K.kontext[item.sid] = ((K.kontext[item.sid] || "") + " " + text).slice(-300); emit("onText", text, item); }
         } catch (e) {
           lastErr = e;
           if (e && (e.status === 401 || e.status === 413 || e.code === "SETUP_AI" || e.status === 429)) break; // Wiederholen hilft nicht
@@ -195,7 +197,7 @@
       const datum = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
       const res = await fetch(`${K.opts.api || ""}/api/transkription?seq=${item.seq}&datum=${datum}`, {
         method: "POST",
-        headers: { "content-type": "audio/wav", ...(token ? { authorization: "Bearer " + token } : {}) },
+        headers: { "content-type": "audio/wav", "x-kontext": encodeURIComponent((K.kontext[item.sid] || "").trim()), ...(token ? { authorization: "Bearer " + token } : {}) },
         body: item.blob,
         signal: ctrl.signal,
       });

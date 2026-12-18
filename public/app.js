@@ -9,7 +9,7 @@
     del(k) { try { localStorage.removeItem(k); } catch {} },
   };
 
-  const APP_VERSION = "2026-12-18.1";   // bei jeder neuen Version mit tools/version.mjs hochzählen
+  const APP_VERSION = "2026-12-18.2";   // bei jeder neuen Version mit tools/version.mjs hochzählen
 
   let token = store.get("kc_token");
   let S = null;              // Zustand vom Server
@@ -505,6 +505,7 @@
       syncComposer();
     };
     ta.oninput = () => { draft = ta.value; saveDraft(); grow(); };
+    ta.addEventListener("focus", () => { if (typeBuf && !recActive()) flushTyping(); });
     grow();
     root.querySelectorAll("[data-q]").forEach(b => b.onclick = () => {
       const q = b.dataset.q;
@@ -536,17 +537,37 @@
   const fmtSec = s => { s = Math.floor(s || 0); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
   const joinText = (a, b) => !a ? b : (/\s$/.test(a) ? a + b : a + " " + b);
 
+  // Text aus der Aufnahme tippt sich Buchstabe für Buchstabe ins Feld (wie in der Claude-App).
+  // Kommt viel auf einmal, wird schneller getippt, damit nichts hinterherhinkt.
+  let typeBuf = "", typeTimer = null;
+  function typeIn(text) {
+    typeBuf += (typeBuf || draft ? (/\s$/.test(typeBuf || draft) ? "" : " ") : "") + text;
+    if (!typeTimer) typeTimer = setInterval(typeStep, 28);
+  }
+  function typeStep() {
+    if (!typeBuf) { clearInterval(typeTimer); typeTimer = null; store.set("kc_draft", draft); return; }
+    const n = Math.max(1, Math.ceil(typeBuf.length / 40));   // spätestens nach ~1 s ist alles da
+    draft += typeBuf.slice(0, n); typeBuf = typeBuf.slice(n);
+    const ta = root.querySelector("#msg");
+    if (ta) {
+      ta.value = draft;
+      const max = Math.round(window.innerHeight * 0.45);
+      ta.style.height = "auto"; ta.style.height = Math.min(max, ta.scrollHeight) + "px";
+      ta.style.overflowY = ta.scrollHeight > max ? "auto" : "hidden"; ta.scrollTop = ta.scrollHeight;
+      syncComposer();
+    }
+  }
+  function flushTyping() { if (typeBuf) { draft += typeBuf; typeBuf = ""; } clearInterval(typeTimer); typeTimer = null; store.set("kc_draft", draft); const ta = root.querySelector("#msg"); if (ta) ta.value = draft; }
+  function stopTyping() { typeBuf = ""; clearInterval(typeTimer); typeTimer = null; }
+
   function voiceOpts() {
     return {
       api: API,
       getToken: () => token,
       onText: (text, item) => {
         if (KCStimme.isCancelled(item.sid)) return;
-        draft = joinText(draft, text);
-        store.set("kc_draft", draft);
         voiceErr = null;
-        const ta = root.querySelector("#msg");
-        if (ta) { ta.value = draft; ta.dispatchEvent(new Event("input")); }
+        typeIn(text);
       },
       onLevel: (lv, speaking) => {
         const el = document.getElementById("lvl");
@@ -614,6 +635,7 @@
     const cancel = root.querySelector("#vcancel");
     if (cancel) cancel.onclick = async () => {
       await KCStimme.cancel();
+      stopTyping();
       if (recBase != null) { draft = recBase; store.set("kc_draft", draft); }
       recBase = null;
       refreshComposer();
@@ -727,6 +749,7 @@
 
   async function send() {
     if (busy) return;
+    flushTyping();
     const text = draft.trim();
     if (!text && !pendingImg) return;
     if (recActive()) { KCStimme.finish(); return toast("Aufnahme beendet – warte kurz, bis der Text da ist, dann nochmal ➤."); }
