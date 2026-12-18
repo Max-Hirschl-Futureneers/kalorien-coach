@@ -15,6 +15,7 @@
 
 const DEFAULT_MODEL = "claude-sonnet-5-5";
 const DEFAULT_MODEL_EINFACH = "claude-haiku-5-5";
+const APP_START = "2026-12-08"; // ab hier zeigt die Nutzungsübersicht den Kalender
 const MAX_CHAT = 40;          // gespeicherte Chat-Nachrichten
 const HISTORY_FOR_CLAUDE = 10; // davon an Claude geschickt (alles Wichtige steht ohnehin in den Einträgen)
 const MAX_IMAGE_B64 = 2_000_000;
@@ -703,20 +704,52 @@ async function handle(req, env) {
   if (path === "/api/nutzung" && req.method === "POST") {
     // Nutzungsübersicht für Max – geschützt mit ADMIN_PIN
     if (!env.ADMIN_PIN) throw new HttpError(500, "Für die Übersicht fehlt noch das Secret ADMIN_PIN in Cloudflare.", "SETUP_ADMIN");
-    const { pin, tage } = await req.json().catch(() => ({}));
+    const { pin } = await req.json().catch(() => ({}));
     await new Promise(r => setTimeout(r, 300));
     if (!timingSafeEqual(String(pin || "").trim(), String(env.ADMIN_PIN).trim())) throw new HttpError(401, "Admin-PIN stimmt nicht.", "ADMIN_PIN");
-    const n = Math.min(Math.max(Number(tage) || 31, 1), 92);
     const heute = todayIn();
     const personen = Object.keys(users(env));
+    const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d <= heute;
+
+    // Getrackte Tage aus den gespeicherten Daten jeder Person (unbegrenzt zurück)
+    const states = await Promise.all(personen.map(u => loadState(env, u)));
+    const getrackt = {};
+    let start = APP_START;
+    personen.forEach((u, i) => {
+      const st = states[i];
+      const t = {};
+      let erster = null;
+      for (const [d, day] of Object.entries(st.days || {})) {
+        if (!isDate(d) || !day) continue;
+        const n = (day.eintraege || []).length;
+        const g = day.gewicht != null;
+        if (!n && !g) continue;
+        const c = calcDay(st, d);
+        t[d] = { eintraege: n, gewicht: g, kcal: c.hat_essen ? c.aufnahme : null, eiweiss: c.hat_essen ? c.eiweiss : null };
+        if (!erster || d < erster) erster = d;
+      }
+      for (const m of st.chat || []) {
+        const d = String(m.ts || "").slice(0, 10);
+        if (isDate(d) && (!erster || d < erster)) erster = d;
+      }
+      if (erster && erster < start) start = erster;
+      getrackt[u] = { tage: t, erster, name: (st.profile || {}).name || "" };
+    });
+
+    // Kosten: bis zu 92 Tage zurück (für Zeiträume und Kalender-Details)
+    const n = Math.min(92, Math.round((Date.parse(heute) - Date.parse(start)) / 864e5) + 1);
     const tageListe = [];
-    for (let i = 0; i < n; i++) tageListe.push(addDays(heute, -i));
+    for (let i = 0; i < Math.max(n, 31); i++) tageListe.push(addDays(heute, -i));
     const daten = {};
     await Promise.all(personen.flatMap(u => tageListe.map(async d => {
       const v = await env.DB.get(`nutzung:${d}:${u}`);
-      if (v) (daten[u] = daten[u] || {})[d] = JSON.parse(v);
+      if (v) {
+        (daten[u] = daten[u] || {})[d] = JSON.parse(v);
+        const g = getrackt[u];
+        if (!g.erster || d < g.erster) g.erster = d;
+      }
     })));
-    return { heute, tage: n, personen, daten, preise: PREISE };
+    return { heute, start, tage: tageListe.length, personen, daten, getrackt, preise: PREISE };
   }
 
   if (path === "/api/login" && req.method === "POST") {

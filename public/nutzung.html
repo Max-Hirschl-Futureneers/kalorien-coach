@@ -26,6 +26,29 @@
     .spark-l { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
     .linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; padding: 0; font-size: 14px; }
     .empty { color: var(--muted); font-size: 14px; margin-top: 6px; }
+    details.cal { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+    details.cal > summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
+    details.cal > summary::-webkit-details-marker { display: none; }
+    details.cal > summary .chev { transition: transform .2s; color: var(--muted); }
+    details.cal[open] > summary .chev { transform: rotate(90deg); }
+    details.cal > summary .quote { font-weight: 500; color: var(--muted); font-size: 13px; }
+    .stats { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+    .stats b { color: var(--ink); font-size: 15px; }
+    .month { margin-top: 14px; }
+    .month h4 { margin: 0 0 6px; font-size: 13px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+    .grid .wd { font-size: 11px; color: var(--muted); text-align: center; padding-bottom: 2px; }
+    .grid button { aspect-ratio: 1; border: 0; border-radius: 8px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; padding: 0; }
+    .grid .d-yes { background: var(--accent); color: #fff; }
+    .grid .d-no { background: #e3ded6; color: #8b847a; }
+    .grid .d-pre { background: transparent; color: #cfc9bf; cursor: default; }
+    .grid .d-fut { background: transparent; color: #d8d3cb; cursor: default; }
+    .grid .d-empty { visibility: hidden; }
+    .grid .today { outline: 2px solid var(--ink); outline-offset: 1px; }
+    .grid .sel { box-shadow: inset 0 0 0 2px var(--ink); }
+    .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 10px; flex-wrap: wrap; }
+    .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+    .dayinfo { margin-top: 10px; font-size: 14px; background: var(--bg); border-radius: 10px; padding: 10px 12px; min-height: 20px; }
   </style>
 </head>
 <body>
@@ -46,7 +69,7 @@
     </div>
     <div class="card" id="total"></div>
     <div id="persons"></div>
-    <p class="muted small">Geschätzt aus den Token jeder Antwort nach der Anthropic-Preisliste (Sonnet 5.5 und Haiku 5.5). Die genaue Abrechnung steht in der Claude Console unter „Cost“. Gezählt wird seit dem 11.12.2026.</p>
+    <p class="muted small">Geschätzt aus den Token jeder Antwort nach der Anthropic-Preisliste (Sonnet 5.5 und Haiku 5.5). Die genaue Abrechnung steht in der Claude Console unter „Cost“. Kosten werden seit dem 11.12.2026 gezählt. Der Kalender zeigt, an welchen Tagen Essen oder Gewicht eingetragen wurde.</p>
     <p class="center"><button class="linkbtn" id="reload">Aktualisieren</button> · <button class="linkbtn" id="logout">Abmelden</button></p>
   </div>
 </div>
@@ -76,6 +99,87 @@
     const s = { usd: 0, nachrichten: 0, wochenrueckblicke: 0, haiku: 0, sonnet: 0, input: 0, output: 0, cache_lesen: 0, cache_schreiben: 0 };
     for (const r of rows) for (const k in s) s[k] += r[k] || 0;
     return s;
+  }
+
+  const WT = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+  const MONATE = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
+  const offen = new Set();
+  const auswahl = {};
+
+  function tagLang(d) {
+    const x = new Date(d + "T12:00:00Z");
+    return x.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric", timeZone: "UTC" });
+  }
+
+  function kalenderStats(u) {
+    const g = (data.getrackt || {})[u] || { tage: {} };
+    if (!g.erster) return { erster: null, ja: 0, von: 0, serie: 0 };
+    let ja = 0, von = 0;
+    for (let d = g.erster; d <= data.heute; d = addDays(d, 1)) { von++; if (g.tage[d]) ja++; }
+    // aktuelle Serie: bis heute, oder bis gestern, wenn heute noch nichts da ist
+    let serie = 0, d = g.tage[data.heute] ? data.heute : addDays(data.heute, -1);
+    while (d >= g.erster && g.tage[d]) { serie++; d = addDays(d, -1); }
+    return { erster: g.erster, ja, von, serie };
+  }
+
+  function dayInfo(u, d) {
+    const g = ((data.getrackt || {})[u] || { tage: {} }).tage[d];
+    const n = ((data.daten || {})[u] || {})[d];
+    const teile = [];
+    if (g) {
+      if (g.eintraege) teile.push(g.eintraege + (g.eintraege === 1 ? " Eintrag" : " Einträge"));
+      if (g.kcal != null) teile.push(zahl(g.kcal) + " kcal");
+      if (g.eiweiss != null) teile.push(zahl(g.eiweiss) + " g Eiweiß");
+      if (g.gewicht) teile.push("Gewicht ✓");
+    }
+    if (n) teile.push(zahl(n.nachrichten + (n.wochenrueckblicke || 0)) + " Nachr. · " + usd(n.usd));
+    return `<b>${tagLang(d)}</b> · ` + (g ? teile.join(" · ") : `nicht getrackt${n ? " · " + teile.join(" · ") : ""}`);
+  }
+
+  function kalender(u) {
+    const g = (data.getrackt || {})[u] || { tage: {} };
+    const start = data.start, heute = data.heute;
+    let html = "";
+    let y = Number(start.slice(0, 4)), m = Number(start.slice(5, 7));
+    const yE = Number(heute.slice(0, 4)), mE = Number(heute.slice(5, 7));
+    const monate = [];
+    while (y < yE || (y === yE && m <= mE)) { monate.push([y, m]); m++; if (m > 12) { m = 1; y++; } }
+    for (const [yy, mm] of monate.reverse()) {
+      const erster = `${yy}-${String(mm).padStart(2, "0")}-01`;
+      const tageImMonat = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+      const versatz = (new Date(erster + "T12:00:00Z").getUTCDay() + 6) % 7;
+      let zellen = WT.map(w => `<span class="wd">${w}</span>`).join("");
+      for (let i = 0; i < versatz; i++) zellen += `<button class="d-empty" disabled></button>`;
+      for (let t = 1; t <= tageImMonat; t++) {
+        const d = `${yy}-${String(mm).padStart(2, "0")}-${String(t).padStart(2, "0")}`;
+        let cls;
+        if (d > heute) cls = "d-fut";
+        else if (d < start || !g.erster || d < g.erster) cls = "d-pre";
+        else cls = g.tage[d] ? "d-yes" : "d-no";
+        if (d === heute) cls += " today";
+        if (auswahl[u] === d) cls += " sel";
+        const klickbar = cls.startsWith("d-yes") || cls.startsWith("d-no");
+        zellen += `<button class="${cls}" ${klickbar ? `data-u="${esc(u)}" data-d="${d}"` : "disabled"} aria-label="${d}">${t}</button>`;
+      }
+      html += `<div class="month"><h4>${MONATE[mm - 1]} ${yy}</h4><div class="grid">${zellen}</div></div>`;
+    }
+    return html;
+  }
+
+  function kalenderBlock(u) {
+    const k = kalenderStats(u);
+    const quote = k.von ? `${k.ja} von ${k.von} Tagen` : "noch nicht genutzt";
+    return `<details class="cal" data-u="${esc(u)}" ${offen.has(u) ? "open" : ""}>
+      <summary><span>Tracking-Kalender</span><span class="quote">${quote} <span class="chev">›</span></span></summary>
+      ${k.von ? `<div class="stats">
+        <span><b>${proz(k.ja, k.von)}</b> der Tage getrackt</span>
+        <span><b>${k.serie}</b> ${k.serie === 1 ? "Tag" : "Tage"} am Stück</span>
+        <span>dabei seit <b>${tagLang(k.erster)}</b></span>
+      </div>` : ""}
+      ${kalender(u)}
+      <div class="legend"><span><i style="background:var(--accent)"></i>getrackt</span><span><i style="background:#e3ded6"></i>nicht getrackt</span><span><i style="border:1px solid #cfc9bf"></i>noch nicht dabei</span></div>
+      <div class="dayinfo" data-info="${esc(u)}">${auswahl[u] ? dayInfo(u, auswahl[u]) : "Tipp: Tag antippen für Details."}</div>
+    </details>`;
   }
 
   function render() {
@@ -121,6 +225,7 @@
         </div>` : `<div class="empty">Keine Nutzung ${label}.</div>`}
         <div class="spark">${bars}</div>
         <div class="spark-l"><span>vor 14 Tagen</span><span>heute</span></div>
+        ${kalenderBlock(p.u)}
       </div>`;
     }).join("");
     $("stand").textContent = "Stand " + new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
@@ -148,6 +253,21 @@
   function fehler(t) { $("login").hidden = false; $("out").hidden = true; $("err").textContent = t; $("err").hidden = false; }
 
   $("login").addEventListener("submit", e => { e.preventDefault(); pin = $("pin").value.trim(); if (pin) laden(); });
+  $("persons").addEventListener("click", e => {
+    const b = e.target.closest("button[data-d]");
+    if (!b) return;
+    const u = b.dataset.u, d = b.dataset.d;
+    auswahl[u] = d;
+    const card = b.closest("details");
+    card.querySelectorAll(".grid .sel").forEach(x => x.classList.remove("sel"));
+    b.classList.add("sel");
+    card.querySelector(".dayinfo").innerHTML = dayInfo(u, d);
+  });
+  $("persons").addEventListener("toggle", e => {
+    const det = e.target;
+    if (!det.matches || !det.matches("details.cal")) return;
+    det.open ? offen.add(det.dataset.u) : offen.delete(det.dataset.u);
+  }, true);
   $("seg").addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
     zeitraum = Number(b.dataset.t);
